@@ -21,6 +21,40 @@ end
 
 
 
+function [x_output,evaluation_optMC] = MC_opt_par(f,x_input,N_estrazioni,Var_input,nvars)
+a=-Var_input;
+b=Var_input;
+
+% Queue tasks asynchronously (starts a pool automatically if needed)
+numTasks = N_estrazioni;
+xx=zeros(N_estrazioni,nvars);
+for n=1:N_estrazioni
+  r = a +(b-a)*rand(nvars,1);
+  xx(n,:)=x_input+transpose(r);
+end
+
+% Run the computation in parallel
+ff(1:numTasks) = parallel.FevalFuture;
+for idx = 1:numTasks
+    ff(idx) = parfeval(f, 1, xx(idx,:));
+end
+
+% Collect results as each task finishes
+results = zeros(1, numTasks);
+for idx = 1:numTasks
+    [completedIdx, val] = fetchNext(ff);
+    results(completedIdx) = val;
+end
+cancel(ff);
+
+% Extract the minimum value together with the corresponding input
+[evaluation_optMC, n] = min(results);
+x_output=xx(n,:);
+return
+end
+
+
+
 function [MONTECARLO] = Run_Monte_Carlo(write_every,MONTECARLO,MAGNETI_GEO,MATERIALI,MAGNETI_STATO,SIMUL_DATA,POINTS,Mu0)
 
 if strcmpi(POINTS.typepoint,'V')   %Volume data in DSV

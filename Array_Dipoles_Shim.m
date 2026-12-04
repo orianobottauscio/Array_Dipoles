@@ -14,14 +14,7 @@ function Array_Dipoles_Shim(varargin)
 %
 % Author: O. Bottauscio (first version: 2025)
 %-------------------------------------------------------------------------
-global Neval_function
-global Neval_function_write
-global Method_Actual
-global PM_position
-global PM_presence_save
-
-
-Code_Version='2.1.1';
+Code_Version='2.3.0';
 
 fprintf('Code: Array_Dipoles_Shim, Version: %s\n',Code_Version);
 DirRun=pwd;   %Directory di run
@@ -112,7 +105,6 @@ end
 
 SHIMMING_OPT.Mu0=Mu0;
 
-
 if strcmpi(typemis,'V')   %Volume data in DSV
   [Bmin,Bmax,Bmean,DEV1_ppm,DEV2_ppm] = util.variability(SHIMMING_OPT.B5);
   fprintf('Volume measurements in DSV - \n');
@@ -152,14 +144,26 @@ end
 % One block of PMs with PM rotation (0:360). If the angle is > 360 the PM
 % is not present
 nvars=SHIMMING_OPT.Ndipoli_tot_shim_max;
-x_input_Min(1,1:nvars)=SHIMMING_OPT.PM_AngleVar(1);
-x_input_Max(1,1:nvars)=SHIMMING_OPT.PM_AngleVar(2);
-
+PM_presence_save=ones(nvars,1);
+if strcmpi(SHIMMING_OPT.PM_AngleVar_type,'D')
+    nstep_angle=int32(floor(360/SHIMMING_OPT.PM_AngleVar_step));   %Numero di step dell'angolo
+    nstep_angle=nstep_angle*2;  % per tenere in conto angoli > 360 (PM non presente)
+    variable_conf=true;
+    x_input_Min(1,1:nvars)=1;
+    x_input_Max(1,1:nvars)=double(nstep_angle);
+    intcon(1,:)=1:1:nvars;
+elseif strcmpi(SHIMMING_OPT.PM_AngleVar_type,'C')
+    x_input_Min(1,1:nvars)=0;
+    x_input_Max(1,1:nvars)=720;  % per tenere in conto angoli > 360 (PM non presente)
+    variable_conf=true;
+    intcon=[];
+end
 % Tipo di funzione obiettivo
 if SIMUL_DATA.reaction || SIMUL_DATA.NL
    fprintf('Optimization with non-ideal magnets\n');
    ideal_dipole=0;
    Jresidua_magneti=0;   %Non usato
+   Opt_parallel=true;  %utilizza ottimizzazione parallela
 else
    fprintf('Optimization with ideal magnets\n');
    ideal_dipole=1;
@@ -169,113 +173,116 @@ else
    Tref=MATERIALI.Tref(nmat,1);
    JvT=MATERIALI.JvT(nmat,1);
    Jresidua_magneti = util.Jr_versus_T(JvT,Temperature_magneti,Tref,Jresidua_ref);  
+   Opt_parallel=true;  %utilizza ottimizzazione parallela
 end
 
-f = @(x_input) deviation_in_sphere3(x_input,MAGNETI_GEO,TEMPERATURE,MAGNETI_STATO,MATERIALI,SIMUL_DATA,...
-                                            SHIMMING_OPT,SHIMMING_GEO,POINTS,ideal_dipole,Jresidua_magneti);
+Mex_FORTRAN=true;
+f = define_handle_function([],MAGNETI_GEO,TEMPERATURE,MAGNETI_STATO,MATERIALI,SIMUL_DATA,...
+                           SHIMMING_OPT,SHIMMING_GEO,POINTS,ideal_dipole,Jresidua_magneti,...
+                           PM_presence_save,variable_conf,Mex_FORTRAN);
 
 %---------------------------------------------------------------
-%  Section of Global Algorithm optimization
+%  Section of Genetic Algorithm optimization
 %---------------------------------------------------------------
-SHIMMING_OPT.GA=false;
-SHIMMING_OPT.SW=false;
-SHIMMING_OPT.SA=false;
-SHIMMING_OPT.WO=false;
-PM_position=true;   %N. PM variabile
 Tolerance=SHIMMING_OPT.Tolerance;
-Neval_function=0;
-Neval_function_write=true;
+computational_time_GA=0;
+evaluation_optGA=[];
+OutputGA=[];
+
+k = strfind(SHIMMING_OPT.Global_Algorithm,'GA');
+if ~isempty(k)
+    aus=SHIMMING_OPT.Global_Algorithm;
+    SHIMMING_OPT.Global_Algorithm=aus(1:2);
+    nGARun=str2num(aus(3:end));
+end
+
 if strcmpi(SHIMMING_OPT.Global_Algorithm,'GA')
-  MaxGenerations1=SHIMMING_OPT.MaxGenerations1;
-  MaxStallGenerations=SHIMMING_OPT.MaxStallGenerations;
-  PopulationSize=SHIMMING_OPT.PopulationSize;
-  Rate=SHIMMING_OPT.MutationRate;
-  Method_Actual='(GA)';
   start_optimization = tic;
-  fprintf('----OPTIMIZATION with GA----\n');
+  fprintf('----OPTIMIZATION with GA_clever----\n');
   fprintf('N. of parameters: %d\n',nvars);
-  MaxGenerations=MaxGenerations1*nvars;
-  if Rate == 0
-    options = optimoptions('ga','MaxGenerations',MaxGenerations,...
-                                'MaxStallGenerations',MaxStallGenerations,...
-                                'PopulationSize',PopulationSize,...
-                                'FunctionTolerance',Tolerance);
-  else
-    options = optimoptions('ga','MaxGenerations',MaxGenerations,...
-                                'MaxStallGenerations',MaxStallGenerations,...
-                                'PopulationSize',PopulationSize,...
-                                'FunctionTolerance',Tolerance,...
-                                'MutationFcn', {@mutationuniform, Rate});
+  PopulationSize=100;
+  MaxGenerations=1000;
+  MaxStallGenerations=100;    %old 100
+  CrossoverFraction=0.5;   %old 0.9
+  EliteCount=2;
+  options = optimoptions('ga', ...
+      'PopulationSize', PopulationSize, ...
+      'MaxGenerations', MaxGenerations, ...
+      'MaxStallGenerations', MaxStallGenerations, ... % Si ferma appena il grafico si appiattisce
+      'CrossoverFraction', CrossoverFraction, ...   % 50% mutazione, 50% crossover
+      'EliteCount', EliteCount, ...            % Minima conservazione per evitare cloni
+      'UseParallel', Opt_parallel, ...    
+      'PlotFcn', {@gaplotdistance,@gaplotbestf});    %@gaplotscores
+
+  % Ciclo di nGARun riavvii intelligenti
+  bestX = [];
+  bestFval = inf;
+  rnd_i1=int32(round(double(nvars)/8));
+  rnd_i2=int32(round(double(nvars)/3));
+  tic
+  for run = 1:nGARun
+      if run > 1
+          % Crea 300 varianti della miglior soluzione cambiando da 3 a 8 variabili a caso
+          nPerturbed = PopulationSize / 2;
+          perturbedPop = repmat(bestX, nPerturbed, 1);
+          for i = 1:nPerturbed
+              idx = randperm(nvars, randi([rnd_i1, rnd_i2])); % Cambia da 1/8 a 1/3 di variabili
+              perturbedPop(i, idx) = randi([x_input_Min(1), x_input_Max(1)], 1, length(idx)); % Adatta se lb/ub variano per colonna
+          end
+          % L'altra metà della popolazione è totalmente casuale
+          randomPop = round(x_input_Min + lhsdesign(PopulationSize - nPerturbed, nvars) .* (x_input_Max - x_input_Min));
+          options.InitialPopulationMatrix = [bestX; perturbedPop(1:end-1, :); randomPop];
+      end
+      [x,fval,exitflagGA,OutputGA] = ga(f,nvars,[],[],[],[],x_input_Min,x_input_Max,[],intcon,options);
+      if fval < bestFval
+          bestFval = fval;
+          bestX = x;
+      end
+      fprintf('Run %d completato - Miglior fval: %f\n', run, bestFval);
   end
-  [x_input,evaluation_optGA,exitflagGA,OutputGA] = ga(f,nvars,[],[],[],[],x_input_Min,x_input_Max,[],[],options);
-  x_input_good=x_input;    %Save the output of GA
+
+  toc
+
+  evaluation_optGA=bestFval;
+  x_input_good=bestX;    %Save the output of GA
   computational_time_GA=toc(start_optimization);
   evaluation_opt=evaluation_optGA;
   fprintf('Number of generations: %d\n', OutputGA.generations);
   fprintf('Computational time: %.1f\n',computational_time_GA);
   fprintf('Optimal value of Deviation after GA: %.1f\n',evaluation_optGA);
-  SHIMMING_OPT.GA=true;
-elseif strcmpi(SHIMMING_OPT.Global_Algorithm,'SW')
-  Method_Actual='(SW)';
-  start_optimization = tic;
-  fprintf('----OPTIMIZATION with ParticleSwarm----\n');
-  fprintf('N. of parameters: %d\n',nvars);
-  options = optimoptions('particleswarm','FunctionTolerance',Tolerance);
-%  options = optimoptions('particleswarm','FunctionTolerance',Tolerance,'HybridFcn',@fmincon);
-  [x_input,~,exitflagSW,OutputSW] = particleswarm(f,nvars,x_input_Min,x_input_Max,options);
-  evaluation_optSW = deviation_in_sphere3(x_input,MAGNETI_GEO,TEMPERATURE,MAGNETI_STATO,MATERIALI,SIMUL_DATA,...
-                                                  SHIMMING_OPT,SHIMMING_GEO,POINTS,ideal_dipole,Jresidua_magneti);   %Effettua una rivalutazione della funzione obiettivo per casi nonlinear
-  x_input_good=x_input;    %Save the output of SW
-  computational_time_GA=toc(start_optimization);
-  evaluation_opt=evaluation_optSW;
-  fprintf('Computational time: %.1f\n',computational_time_GA);
-  fprintf('Optimal value of Deviation after SW: %.1f\n',evaluation_optSW);
-  SHIMMING_OPT.SW=true;
-elseif strcmpi(SHIMMING_OPT.Global_Algorithm,'SA')
-  Method_Actual='(SA)';
-  start_optimization = tic;
-  fprintf('----OPTIMIZATION with Simulated Annealing----\n');
-  fprintf('N. of parameters: %d\n',nvars);
-%  options = optimoptions('simulannealbnd','FunctionTolerance',Tolerance,'HybridFcn',@fmincon);
-  options = optimoptions('simulannealbnd','FunctionTolerance',Tolerance);
-  [x_input,~,exitflagSA,OutputSA] = simulannealbnd(f,x_input_start,x_input_Min,x_input_Max,options);
-  evaluation_optSA = deviation_in_sphere3(x_input,MAGNETI_GEO,TEMPERATURE,MAGNETI_STATO,MATERIALI,SIMUL_DATA,...
-                                                  SHIMMING_OPT,SHIMMING_GEO,POINTS,ideal_dipole,Jresidua_magneti);   %Effettua una rivalutazione della funzione obiettivo per casi nonlinear
-  x_input_good=x_input;    %Save the output of SA
-  computational_time_GA=toc(start_optimization);
-  evaluation_opt=evaluation_optSA;
-  fprintf('Computational time: %.1f\n',computational_time_GA);
-  fprintf('Optimal value of Deviation after SA: %.1f\n',evaluation_optSA);
-  SHIMMING_OPT.SA=true;
-elseif strcmpi(SHIMMING_OPT.Global_Algorithm,'WO')
-  Method_Actual='(WO)';
-  start_optimization = tic;
-  fprintf('----OPTIMIZATION with Whale Optimization ----\n');
-  fprintf('N. of parameters: %d\n',nvars);
-  SearchAgents_no=30; % Number of search agents
-  Max_iteration=500; % Maximum numbef of iterations
-  [evaluation_optWO,x_input_good,WOA_cg_curve]=woa.WOA(SearchAgents_no,Max_iteration,x_input_Min,x_input_Max,nvars,f);
-  computational_time_GA=toc(start_optimization);
-  evaluation_opt=evaluation_optWO;
-  fprintf('Computational time: %.1f\n',computational_time_GA);
-  fprintf('Optimal value of Deviation after WO: %.1f\n',evaluation_optWO);
-  SHIMMING_OPT.WO=true;
-elseif strcmpi(SHIMMING_OPT.Global_Algorithm,'Null')
-  computational_time_GA=0;
-  x_input_good=(x_input_Min+x_input_Max)/2;   %Serve per input metodi successivi (se non viene usato GA)
-  evaluation_opt = f(x_input_good);
-  fprintf('Starting Deviation value: %.1f\n',evaluation_opt);
-end    
 
+elseif strcmpi(SHIMMING_OPT.Global_Algorithm,'SU')
+  start_optimization = tic;
+  fprintf('----OPTIMIZATION with SU----\n');
+  fprintf('N. of parameters: %d\n',nvars);
+
+  options = optimoptions('surrogateopt',...
+                         'MaxFunctionEvaluations', 2000, ...
+                         'UseParallel', Opt_parallel, ...
+                         'PlotFcn', 'surrogateoptplot');
+  [x_input,evaluation_optGA,exitflagGA,OutputGA] = surrogateopt(f,x_input_Min,x_input_Max,intcon,options);
+  x_input_good=x_input;    %Save the output of SU
+  computational_time_GA=toc(start_optimization);
+  evaluation_opt=evaluation_optGA;
+  fprintf('Computational time: %.1f\n',computational_time_GA);
+  fprintf('Optimal value of Deviation after GA: %.1f\n',evaluation_optGA);
+
+end
+
+if strcmpi(SHIMMING_OPT.PM_AngleVar_type,'D')
+% Adatta la soluzione ottimale del GA in valore di angolo continuo    
+    x_input_good=(x_input_good-1)*SHIMMING_OPT.PM_AngleVar_step;
+    SHIMMING_OPT.PM_AngleVar_type='C';    %Algoritmi LA richiedono variazione continua
+end
 %---------------------------------------------------------------
-% Congela le posizioni dei PMs che portano a valore ottimale
-% della Global Optimization (PM_presence_save)
+% Se FreezePM = true, congela le posizioni dei PMs che portano
+% a valore ottimale della Global Optimization (PM_presence_save)
 % Riduce il numero di variabili in input (No. PMs fissato)
 %---------------------------------------------------------------
-if ~strcmpi(SHIMMING_OPT.Global_Algorithm,'Null')
-  [~,PM_presence_save] = from_input_to_PM(x_input_good);
+if SHIMMING_OPT.FreezePM
+  [~,PM_presence_save] = from_input_to_PM(x_input_good,SHIMMING_OPT,PM_presence_save,variable_conf);
+  variable_conf=false;   %Dopo aver congelato i PM presenti, modifica il flag
   if sum(PM_presence_save)>0
-    PM_position=false;   %N. PM fissato
     x_input_good_rid=x_input_good(PM_presence_save>0);
     nvars_rid=sum(PM_presence_save);
     fprintf('No. Added magnets after Global Optimization (kept fixed): %d\n',nvars_rid);
@@ -288,220 +295,120 @@ else
   x_input_good_rid=x_input_good;
   nvars_rid=nvars;
 end
+
 %---------------------------------------------------------------
 %  Section of Local Algorithm optimization
-%  In questa fase, non modifica più il numero di PMs usati
-%  che sono quelli stabiliti dalla variabile 'PM_presence_save'
 %---------------------------------------------------------------
-SHIMMING_OPT.FM=false;
-SHIMMING_OPT.PS=false;
+
+% Ridefinisco la funziona handle per aggiornare i parametri aggiuntivi
+% oltre x_input
+
+f = define_handle_function([],MAGNETI_GEO,TEMPERATURE,MAGNETI_STATO,MATERIALI,SIMUL_DATA,...
+                           SHIMMING_OPT,SHIMMING_GEO,POINTS,ideal_dipole,Jresidua_magneti,...
+                           PM_presence_save,variable_conf,Mex_FORTRAN);
+
+SHIMMING_OPT.LA=false;
+computational_time_LA=0;
 Var_input=SHIMMING_OPT.Local_Var_input;  %Variazioni angolo per Local Optimization
 
-if strcmpi(SHIMMING_OPT.Local_Algorithm,'PS')
-  Method_Actual='(PS)';
-  Neval_function=0;
-  Neval_function_write=true;
+if ~strcmpi(SHIMMING_OPT.Local_Algorithm,'NO')
   start_optimization = tic;
-  fprintf('----OPTIMIZATION with Patternsearch----\n');
   fprintf('N. of parameters: %d\n',nvars_rid);
+  x_input_start = x_input_good_rid;
+  SHIMMING_OPT.LA=true;
+end
+
+if strcmpi(SHIMMING_OPT.Local_Algorithm,'SA')
+  fprintf('----OPTIMIZATION with Simulated Annealing----\n');
+  options = optimoptions('simulannealbnd','FunctionTolerance',Tolerance);
+  [x_input_rid,~,~,~] = simulannealbnd(f,x_input_start,x_input_start-Var_input,x_input_start+Var_input,options);
+  evaluation_optLA = f(x_input_rid);   %Effettua una rivalutazione della funzione obiettivo per casi nonlinear
+  if evaluation_optLA > evaluation_opt   %Se al termine di SA risultato peggiore, ripristina risultato GA
+    fprintf('WARNING: SA provides worst result: recovered GA solution\n');
+  else
+    evaluation_opt=evaluation_optLA;
+    x_input_good_rid = x_input_rid;
+  end
+elseif strcmpi(SHIMMING_OPT.Local_Algorithm,'PS')
+  fprintf('----OPTIMIZATION with Patternsearch----\n');
   options = optimoptions('patternsearch','FunctionTolerance',Tolerance,'StepTolerance',Tolerance);
 %  options = optimoptions('patternsearch','FunctionTolerance',Tolerance,'StepTolerance',Tolerance,Algorithm="nups");
-  x_input_start = x_input_good_rid;
-  [x_input_rid,~,exitflagPS,OutputPS] = patternsearch(f,x_input_start,[],[],[],[],...
+  [x_input_rid,~,~,~] = patternsearch(f,x_input_start,[],[],[],[],...
                                     x_input_start-Var_input,x_input_start+Var_input,[],options);
-  evaluation_optPS = deviation_in_sphere3(x_input_rid,MAGNETI_GEO,TEMPERATURE,MAGNETI_STATO,MATERIALI,SIMUL_DATA,...
-                                                  SHIMMING_OPT,SHIMMING_GEO,POINTS,ideal_dipole,Jresidua_magneti);   %Effettua una rivalutazione della funzione obiettivo per casi nonlinear
-  computational_time_LA=toc(start_optimization);
-  fprintf('Computational time: %.1f\n',computational_time_LA);
-  fprintf('Optimal value of Deviation after PS: %.1f\n',evaluation_optPS);
-  if evaluation_optPS > evaluation_opt   %Se al termine di Patternsearch risultato peggiore, ripristina risultato GA
+  evaluation_optLA = f(x_input_rid);   %Effettua una rivalutazione della funzione obiettivo per casi nonlinear
+  if evaluation_optLA > evaluation_opt   %Se al termine di Patternsearch risultato peggiore, ripristina risultato GA
     fprintf('WARNING: Patternsearch provides worst result: recovered GA solution\n');
   else
-    evaluation_opt=evaluation_optPS;
+    evaluation_opt=evaluation_optLA;
     x_input_good_rid = x_input_rid;
   end
-  SHIMMING_OPT.PS=true;
 elseif strcmpi(SHIMMING_OPT.Local_Algorithm,'FM')
-  Method_Actual='(FM)';
-  Neval_function=0;
-  Neval_function_write=true;
-  start_optimization = tic;
   fprintf('----OPTIMIZATION with Fmincon----\n');
-  fprintf('N. of parameters: %d\n',nvars_rid);
-  options = optimoptions('fmincon','ObjectiveLimit',Tolerance,'Algorithm','active-set','MaxFunctionEvaluations',5000);
-%  options = optimoptions('fmincon','ObjectiveLimit',Tolerance,'MaxFunctionEvaluations',5000);
-  x_input_start = x_input_good_rid;
-  [x_input_rid,~,exitflagFM,OutputFM] = fmincon(f,x_input_start,[],[],[],[],...
+  if nvars_rid > 500
+    options = optimoptions('fmincon','ObjectiveLimit',Tolerance,'Algorithm','interior-point','MaxFunctionEvaluations',5000);
+  else
+%    options = optimoptions('fmincon','ObjectiveLimit',Tolerance,'Algorithm','active-set','MaxFunctionEvaluations',5000);
+    options = optimoptions('fmincon','ObjectiveLimit',Tolerance,'Algorithm','sqp','MaxFunctionEvaluations',5000);
+  end
+  [x_input_rid,~,~,~] = fmincon(f,x_input_start,[],[],[],[],...
       x_input_start-Var_input,x_input_start+Var_input,[],options);
-  evaluation_optFM = deviation_in_sphere3(x_input_rid,MAGNETI_GEO,TEMPERATURE,MAGNETI_STATO,MATERIALI,SIMUL_DATA,...
-                                                  SHIMMING_OPT,SHIMMING_GEO,POINTS,ideal_dipole,Jresidua_magneti);   %Effettua una rivalutazione della funzione obiettivo per casi nonlinear
-  computational_time_LA=toc(start_optimization);
-  fprintf('Computational time: %.1f\n',computational_time_LA);
-  fprintf('Optimal value of Deviation after FM: %.1f\n',evaluation_optFM);
-  if evaluation_optFM > evaluation_opt   %Se al termine di Fmincon risultato peggiore, ripristina il precedente
+  evaluation_optLA = f(x_input_rid);   %Effettua una rivalutazione della funzione obiettivo per casi nonlinear
+  if evaluation_optLA > evaluation_opt   %Se al termine di Fmincon risultato peggiore, ripristina il precedente
     fprintf('WARNING: Fmincon provides worst result: recovered best solution\n');
   else
-    evaluation_opt=evaluation_optFM;
+    evaluation_opt=evaluation_optLA;
     x_input_good_rid = x_input_rid;
   end
-  SHIMMING_OPT.FM=true;
-elseif contains(SHIMMING_OPT.Local_Algorithm,'+MC')
+elseif strcmpi(SHIMMING_OPT.Local_Algorithm,'LSQ+MC')
   Max_iter=200;
   Max_iter_noChange=5;
   Max_fval=700;
   N_estrazioni=SHIMMING_OPT.MC_extraction;
-  Neval_function=0;
-  start_optimization = tic;
-  x_input_start = x_input_good_rid;
-  if strcmpi(SHIMMING_OPT.Local_Algorithm,'LSQ+MC')
-    Method_Actual='(LSQ+MC)';
-    Neval_function_write=false;
-    fprintf('----OPTIMIZATION with LSQ+MC----\n');
-    fprintf('N. of parameters: %d\n',nvars_rid);
-    options = optimoptions('lsqnonlin','Algorithm','trust-region-reflective','FunctionTolerance',...
-        Tolerance,'MaxFunctionEvaluations',Max_fval,'display','off','FinDiffRelStep',1e-4);
-    iter_noChange=0;
-    iter=0;
-    while iter_noChange<=Max_iter_noChange && iter <= Max_iter
-      iter=iter+1;
-      [x_input_rid,~,exitflagLS,~] = lsqnonlin(f,x_input_start,x_input_start-Var_input,x_input_start+Var_input,...
-                                 [],[],[],[],[],options);
-      [x_output,evaluation_optMC] = monte_carlo.MC_opt(f,x_input_rid,N_estrazioni,Var_input,nvars_rid);
-      if evaluation_optMC < evaluation_opt
-        evaluation_opt = evaluation_optMC;
-        x_input_good_rid=x_output;
-        iter_noChange=0;
-      else
-        iter_noChange=iter_noChange+1;
-      end
-      x_input_start = x_output;
-      fprintf('Iter No. %d - Deviation value: %.1f\n',iter,evaluation_opt);
+  fprintf('----OPTIMIZATION with LSQ+MC----\n');
+  options = optimoptions('lsqnonlin',...
+              'Algorithm','trust-region-reflective',...
+              'FunctionTolerance',Tolerance,...
+              'UseParallel', Opt_parallel, ...
+              'MaxFunctionEvaluations',Max_fval,...
+              'display','off',...
+              'FinDiffRelStep',1e-4);
+  iter_noChange=0;
+  iter=0;
+  while iter_noChange<=Max_iter_noChange && iter <= Max_iter
+    iter=iter+1;
+    [x_input_rid,~,~,~] = lsqnonlin(f,x_input_start,x_input_start-Var_input,x_input_start+Var_input,...
+                               [],[],[],[],[],options);
+%    [x_output,evaluation_optLA] = monte_carlo.MC_opt(f,x_input_rid,N_estrazioni,Var_input,nvars_rid);
+    [x_output,evaluation_optLA] = monte_carlo.MC_opt_par(f,x_input_rid,N_estrazioni,Var_input,nvars_rid);
+    if evaluation_optLA < evaluation_opt
+      evaluation_opt = evaluation_optLA;
+      x_input_good_rid=x_output;
+      iter_noChange=0;
+    else
+      iter_noChange=iter_noChange+1;
     end
-    computational_time_LA=toc(start_optimization);
-    fprintf('Computational time: %.1f\n',computational_time_LA);
-    fprintf('Optimal value of Deviation after LSQ+MC: %.1f\n',evaluation_opt);
-  elseif strcmpi(SHIMMING_OPT.Local_Algorithm,'PS+MC')
-    Method_Actual='(PS+MC)';
-    Neval_function_write=false;
-    fprintf('----OPTIMIZATION with PS+MC----\n');
-    fprintf('N. of parameters: %d\n',nvars_rid);
-    options = optimoptions('patternsearch','FunctionTolerance',Tolerance,'StepTolerance',Tolerance);
-    iter_noChange=0;
-    iter=0;
-    while iter_noChange<=Max_iter_noChange && iter <= Max_iter
-      iter=iter+1;
-      [x_input_rid,~,exitflagPS,~] = patternsearch(f,x_input_start,[],[],[],[],...
-                                 x_input_start-Var_input,x_input_start+Var_input,[],options);
-      [x_output,evaluation_optMC] = monte_carlo.MC_opt(f,x_input_rid,N_estrazioni,Var_input,nvars_rid);
-      if evaluation_optMC < evaluation_opt
-        evaluation_opt = evaluation_optMC;
-        x_input_good_rid=x_output;
-        iter_noChange=0;
-      else
-        iter_noChange=iter_noChange+1;
-      end
-      x_input_start = x_output;
-      fprintf('Iter No. %d - Deviation value: %.1f\n',iter,evaluation_opt);
-    end
-    computational_time_LA=toc(start_optimization);
-    fprintf('Computational time: %.1f\n',computational_time_LA);
-    fprintf('Optimal value of Deviation after PS+MC: %.1f\n',evaluation_opt);
-  elseif strcmpi(SHIMMING_OPT.Local_Algorithm,'FM+MC')
-    Method_Actual='(FM+MC)';
-    Neval_function_write=false;
-    fprintf('----OPTIMIZATION with FM+MC----\n');
-    fprintf('N. of parameters: %d\n',nvars_rid);
-    options = optimoptions('fmincon','ObjectiveLimit',Tolerance,'MaxFunctionEvaluations',5000);
-    iter_noChange=0;
-    iter=0;
-    while iter_noChange<=Max_iter_noChange && iter <= Max_iter
-      iter=iter+1;
-      [x_input_rid,~,exitflagFM,~] = fmincon(f,x_input_start,[],[],[],[],...
-                                 x_input_start-Var_input,x_input_start+Var_input,[],options);
-      [x_output,evaluation_optMC] = monte_carlo.MC_opt(f,x_input_rid,N_estrazioni,Var_input,nvars_rid);
-      if evaluation_optMC < evaluation_opt
-        evaluation_opt = evaluation_optMC;
-        x_input_good_rid=x_output;
-        iter_noChange=0;
-      else
-        iter_noChange=iter_noChange+1;
-      end
-      x_input_start = x_output;
-      fprintf('Iter No. %d - Deviation value: %.1f\n',iter,evaluation_opt);
-    end
-    computational_time_LA=toc(start_optimization);
-    fprintf('Computational time: %.1f\n',computational_time_LA);
-    fprintf('Optimal value of Deviation after FM+MC: %.1f\n',evaluation_opt);
-  end
-elseif strcmpi(SHIMMING_OPT.Local_Algorithm,'MC')
-  N_estrazioni=SHIMMING_OPT.MC_extraction;
-  Method_Actual='(MC)';
-  Neval_function=0;
-  Neval_function_write=false;
-  start_optimization = tic;
-  fprintf('----OPTIMIZATION with MC----\n');
-  fprintf('N. of parameters: %d\n',nvars_rid);
-  x_input_start = x_input_good_rid;
-
-  for iter=1:4
-    [x_output,evaluation_optMC] = monte_carlo.MC_opt(f,x_input_start,N_estrazioni,Var_input,nvars_rid);
-    if evaluation_optMC < evaluation_opt
-        evaluation_opt = evaluation_optMC;
-        x_input_good_rid=x_output;
-        x_input_start = x_output;
-    end
+    x_input_start = x_output;
     fprintf('Iter No. %d - Deviation value: %.1f\n',iter,evaluation_opt);
-    Var_input=Var_input/2;
   end
-  computational_time_LA=toc(start_optimization);
-  fprintf('Computational time: %.1f\n',computational_time_LA);
-  fprintf('Optimal value of Deviation after MC: %.1f\n',evaluation_opt);
 end
 
+if ~strcmpi(SHIMMING_OPT.Local_Algorithm,'NO')
+  computational_time_LA=toc(start_optimization);
+  fprintf('Computational time: %.1f\n',computational_time_LA);
+  fprintf('Optimal value of Deviation after LA: %.1f\n',evaluation_optLA);
+end
 %=======================================================================
 computational_time=computational_time_GA+computational_time_LA;
 fprintf('Total computational time: %.1f\n',computational_time);
 %
-if strcmpi(SHIMMING_OPT.Global_Algorithm,'GA')
-  fprintf('--------------------------------------------------------\n');
-  fprintf('Genetic Algorithm\n');
-  fprintf('Exit flag: %d\n',exitflagGA);
-  fprintf('Optimal value of Deviation after GA: %.2f\n',evaluation_optGA);
-  fprintf('--------------------------------------------------------\n');
-elseif strcmpi(SHIMMING_OPT.Global_Algorithm,'PS')
-  fprintf('--------------------------------------------------------\n');
-  fprintf('ParticleSwarm Algorithm\n');
-  fprintf('Exit flag: %d\n',exitflagSW);
-  fprintf('Optimal value of Deviation after SW: %.2f\n',evaluation_optSW);
-  fprintf('--------------------------------------------------------\n');
-elseif strcmpi(SHIMMING_OPT.Global_Algorithm,'SA')
-  fprintf('--------------------------------------------------------\n');
-  fprintf('Simulated Annealing Algorithm\n');
-  fprintf('Exit flag: %d\n',exitflagSA);
-  fprintf('Optimal value of Deviation after SA: %.2f\n',evaluation_optSA);
-  fprintf('--------------------------------------------------------\n');
-elseif strcmpi(SHIMMING_OPT.Global_Algorithm,'WO')
-  fprintf('--------------------------------------------------------\n');
-  fprintf('Whale Optimization Algorithm\n');
-  fprintf('Optimal value of Deviation after SA: %.2f\n',evaluation_optWO);
-  fprintf('--------------------------------------------------------\n');
-end
-
 %=======================================================================
-if PM_position
-  [dir_mag_shim,PM_presence] = from_input_to_PM(x_input_good_rid);
-else
-  [dir_mag_shim,PM_presence] = from_input_to_PM2(x_input_good_rid,SHIMMING_OPT,PM_presence_save);
-end
+[dir_mag_shim,PM_presence] = from_input_to_PM(x_input_good_rid,SHIMMING_OPT,PM_presence_save,variable_conf);
 
 % Reconstruct position of PM added in shimming and adjust final field in DSV
 [SHIMMING_OPT,MAGNETI_GEO,SHIMMING_GEO] = configuration_at_end(PM_presence,dir_mag_shim,...
                                           MAGNETI_GEO,TEMPERATURE,MAGNETI_STATO,...
                                           MATERIALI,SIMUL_DATA,SHIMMING_OPT,SHIMMING_GEO,POINTS);
-
-fprintf('#######################################################\n');
-fprintf('SUMMARY\n');
-
+fprintf('#################### SUMMARY ##########################\n');
 if MAGNETI_GEO.Ndipoli_tot == 0
   fprintf('NO MAGNETS ADDED AT THIS RUN\n');
   fprintf('Original value deviation is kept\n');
@@ -555,6 +462,10 @@ else
    Delta_magnets=MAGNETI_GEO.Ndipoli_tot;
 end
 fprintf('Added magnets: %d\n',Delta_magnets);
+
+% Raccoglie posizioni nuovi PMs
+newPM_position = position_PM_added(SHIMMING_OPT,SHIMMING_GEO,Delta_magnets);
+
 MatrixShimming=SHIMMING_GEO.MatrixShimming;
 FieldValues=SHIMMING_OPT.B5;
 Run=SHIMMING_OPT.Run;
@@ -562,24 +473,7 @@ Deviation_after_optimization=evaluation_opt;
 save(filemat,'MAGNETI_GEO','MatrixShimming','FieldValues','Run','Delta_magnets','Deviation_after_optimization');
 save(filemat,'Code_Version','input_file_description','input_file_version','-append');
 save(filemat,'computational_time','-append');
-if SHIMMING_OPT.GA
-  save(filemat,'OutputGA','evaluation_optGA','-append');
-end
-if SHIMMING_OPT.SW
-  save(filemat,'OutputSW','evaluation_optSW','-append');
-end
-if SHIMMING_OPT.SA
-  save(filemat,'OutputSA','evaluation_optSA','-append');
-end
-if SHIMMING_OPT.FM
-  save(filemat,'OutputFM','-append');
-end
-if SHIMMING_OPT.PS
-  save(filemat,'OutputPS','-append');
-end
-if SHIMMING_OPT.WO
-  save(filemat,'WOA_cg_curve','evaluation_optWO','-append');
-end
+save(filemat,'OutputGA','evaluation_optGA','-append');
 
 
 % Extract general info for optimization to be saved
@@ -591,6 +485,7 @@ end
 
 INFO_SHIM_OPT = rmfield (SHIMMING_OPT,{'B5'});
 save(filemat,'INFO_SHIM_GEO','INFO_SHIM_OPT','-append');
+save(filemat,'newPM_position','-append');
 save(filemat,'SIMUL_DATA','TEMPERATURE','-append');
 %
 if strcmpi(SHIMMING_OPT.DevOpt,'DEV1') || strcmpi(SHIMMING_OPT.DevOpt,'DEV2')
@@ -622,18 +517,48 @@ end
 
 end
 
+function newPM_position = position_PM_added(SHIMMING_OPT,SHIMMING_GEO,Delta_magnets)
+newPM_position=zeros(Delta_magnets,3);
+ii=0;
+for Nr=1:SHIMMING_GEO.Nring_tot
+    for Ns=1:SHIMMING_GEO.Nsector_available
+        for Nm=1:SHIMMING_GEO.Nslot_per_sector
+           if SHIMMING_GEO.MatrixShimming(Nr,Ns,Nm) == SHIMMING_OPT.Run
+             ii=ii+1;
+             newPM_position(ii,1)=Nr;
+             newPM_position(ii,2)=Ns;
+             newPM_position(ii,3)=Nm;
+           end
+        end
+    end
+end
+if ii ~= Delta_magnets
+    frpintf('Error in MatrixShimming matrix\n)');
+end
 
-function [dir_mag_shim,PM_presence] = from_input_to_PM(x_input)
-PM_presence=ones(length(x_input),1);
-PM_presence(x_input>360)=0;
-dir_mag_shim=transpose(x_input);
+aus=erase(SHIMMING_OPT.ending_state,'.mat');
+filePM=append(SHIMMING_OPT.ShimmingDir,'\',aus,'_addPMs.txt');
+fid = fopen(filePM,'w');
+for ii=1:Delta_magnets
+  fprintf(fid,'PM No. %d - Ring No. %d, Sector No. %d, Slot No. %d\n',ii,...
+      newPM_position(ii,1),newPM_position(ii,2),newPM_position(ii,3));
+end
+fclose(fid);
 return
 end
 
-function [dir_mag_shim,PM_presence] = from_input_to_PM2(x_input_rid,SHIMMING_OPT,PM_presence_save)
+
+function [dir_mag_shim,PM_presence] = from_input_to_PM(x_input,SHIMMING_OPT,PM_presence_save,variable_conf)
 PM_presence=PM_presence_save;
-dir_mag_shim=zeros(SHIMMING_OPT.Ndipoli_tot_shim_max,1);
-dir_mag_shim(PM_presence>0)=x_input_rid;
+dir_mag_shim=nan(SHIMMING_OPT.Ndipoli_tot_shim_max,1);
+if strcmpi(SHIMMING_OPT.PM_AngleVar_type,'C')
+  dir_mag_shim(PM_presence>0)=x_input;
+elseif strcmpi(SHIMMING_OPT.PM_AngleVar_type,'D')
+  dir_mag_shim(PM_presence>0)=(x_input-1)*SHIMMING_OPT.PM_AngleVar_step;
+end
+if variable_conf
+  PM_presence(dir_mag_shim>=360)=0;
+end
 return
 end
 
@@ -736,11 +661,20 @@ if ~isfield(toml_data.shimming,'opt_rules')
     ierr=1;
     return
 end
-if ~isfield(toml_data.shimming.opt_rules,'PM_AngleVar')
-    fprintf('Field [shimming.opt_rules.PM_AngleVar] not present\n');
+if ~isfield(toml_data.shimming.opt_rules,'PM_AngleVar_type')
+    fprintf('Field [shimming.opt_rules.PM_AngleVar_type] not present\n');
     ierr=1;
     return
 end
+
+if strcmpi(toml_data.shimming.opt_rules.PM_AngleVar_type,'D')
+  if ~isfield(toml_data.shimming.opt_rules,'PM_AngleVar_step')
+      fprintf('Field [shimming.opt_rules.PM_AngleVar_step] not present\n');
+      ierr=1;
+      return
+  end
+end
+
 if ~isfield(toml_data.shimming.opt_rules,'PM_size')
     fprintf('Field [shimming.opt_rules.PM_size] not present\n');
     ierr=1;
@@ -791,9 +725,12 @@ else
 end
 SHIMMING_OPT.Nslot_used=length(SHIMMING_OPT.slot_to_be_used);
 
-
-SHIMMING_OPT.PM_AngleVar=toml_data.shimming.opt_rules.PM_AngleVar;
-
+SHIMMING_OPT.PM_AngleVar_type=toml_data.shimming.opt_rules.PM_AngleVar_type;
+if strcmpi(SHIMMING_OPT.PM_AngleVar_type,'C')
+    SHIMMING_OPT.PM_AngleVar_step=[];
+elseif strcmpi(SHIMMING_OPT.PM_AngleVar_type,'D')
+    SHIMMING_OPT.PM_AngleVar_step=toml_data.shimming.opt_rules.PM_AngleVar_step;
+end
 SHIMMING_OPT.cubo_dimU2_shim_ref=toml_data.shimming.opt_rules.PM_size(1)*scale;
 SHIMMING_OPT.cubo_dimV2_shim_ref=toml_data.shimming.opt_rules.PM_size(2)*scale;
 SHIMMING_OPT.cubo_dimW2_shim_ref=toml_data.shimming.opt_rules.PM_size(3)*scale;
@@ -845,45 +782,30 @@ else
   SHIMMING_OPT.Run=1;
 end
 
-if isfield(toml_data.shimming.opt_rules,'MaxGenerations1')
-  SHIMMING_OPT.MaxGenerations1=toml_data.shimming.opt_rules.MaxGenerations1;
-else
-  SHIMMING_OPT.MaxGenerations1=100;
-end
-if isfield(toml_data.shimming.opt_rules,'MaxStallGenerations')
-  SHIMMING_OPT.MaxStallGenerations=toml_data.shimming.opt_rules.MaxStallGenerations;
-else
-  SHIMMING_OPT.MaxStallGenerations=50;
-end
-if isfield(toml_data.shimming.opt_rules,'PopulationSize')
-  SHIMMING_OPT.PopulationSize=toml_data.shimming.opt_rules.PopulationSize;
-else
-  SHIMMING_OPT.PopulationSize=200;
-end
-if isfield(toml_data.shimming.opt_rules,'MutationRate')
-  SHIMMING_OPT.MutationRate=toml_data.shimming.opt_rules.MutationRate;   %Mutation function uniform for rate dato
-else
-  SHIMMING_OPT.MutationRate=0';  %Mutation function di default (gaussian)
-end
-
 if isfield(toml_data.shimming.opt_rules,'Tolerance')
   SHIMMING_OPT.Tolerance=toml_data.shimming.opt_rules.Tolerance;
 else
   SHIMMING_OPT.Tolerance=1e-4;
 end
 
-% Select among the available Global Algorithms: GA, SW, SA
+% Select among the available Global Algorithms: GA, SW, WO
 if isfield(toml_data.shimming.opt_rules,'Global_Algorithm')
   SHIMMING_OPT.Global_Algorithm=toml_data.shimming.opt_rules.Global_Algorithm;
 else
-  SHIMMING_OPT.Global_Algorithm='SW';   %Default: SW
+  SHIMMING_OPT.Global_Algorithm='GA';   %Default: GA
 end
 
-% Select among the available Local Algorithms: Patternsearch,Fmincon,LSQ+MC 
+% Select among the available Local Algorithms: Patternsearch,Fmincon,SA,LSQ+MC 
 if isfield(toml_data.shimming.opt_rules,'Local_Algorithm')
   SHIMMING_OPT.Local_Algorithm=toml_data.shimming.opt_rules.Local_Algorithm;
 else
   SHIMMING_OPT.Local_Algorithm='LSQ+MC';  %Default: LSQ+MC
+end
+
+if isfield(toml_data.shimming.opt_rules,'FreezePM')
+  SHIMMING_OPT.FreezePM=toml_data.shimming.opt_rules.FreezePM;
+else
+  SHIMMING_OPT.FreezePM=true;
 end
 
 if isfield(toml_data.shimming.opt_rules,'Local_Var_input')
@@ -895,7 +817,7 @@ end
 if isfield(toml_data.shimming.opt_rules,'MC_extraction')
   SHIMMING_OPT.MC_extraction=toml_data.shimming.opt_rules.MC_extraction;
 else
-  SHIMMING_OPT.MC_extraction=5000;  %Default: 5000
+  SHIMMING_OPT.MC_extraction=1000;  %Default: 1000
 end
 
 return
@@ -1132,20 +1054,161 @@ return
 end
 
 
+function f = define_handle_function(x_input,MAGNETI_GEO,TEMPERATURE,MAGNETI_STATO,MATERIALI,SIMUL_DATA,...
+                           SHIMMING_OPT,SHIMMING_GEO,POINTS,ideal_dipole,Jresidua_magneti,...
+                           PM_presence_save,variable_conf,Mex_FORTRAN)
+
+if ideal_dipole==1
+  f = @(x_input) objective_ideal(x_input,SIMUL_DATA,SHIMMING_OPT,POINTS,Jresidua_magneti,...
+                                 PM_presence_save,variable_conf,Mex_FORTRAN);
+else
+  f = @(x_input) deviation_in_sphere3(x_input,MAGNETI_GEO,TEMPERATURE,MAGNETI_STATO,MATERIALI,SIMUL_DATA,...
+                                              SHIMMING_OPT,SHIMMING_GEO,POINTS,ideal_dipole,Jresidua_magneti,...
+                                              PM_presence_save,variable_conf);
+end
+return
+end
+
+
+function deviation = objective_ideal(x_input,SIMUL_DATA,SHIMMING_OPT,POINTS,Jresidua_magneti,...
+                     PM_presence_save,variable_conf,Mex_FORTRAN)
+npar=size(x_input,1);                                          
+deviation=zeros(npar,1);
+
+if Mex_FORTRAN
+  nvars=int32(length(x_input));
+  Nmax=int32(SHIMMING_OPT.Ndipoli_tot_shim_max);
+  if strcmpi(SHIMMING_OPT.PM_AngleVar_type,'C')
+    PM_AngleVar_type=int32(1);
+    PM_AngleVar_step=0;
+  elseif strcmpi(SHIMMING_OPT.PM_AngleVar_type,'D')
+    PM_AngleVar_type=int32(2);
+    PM_AngleVar_step=SHIMMING_OPT.PM_AngleVar_step;
+  end
+  if strcmpi(SHIMMING_OPT.DevOpt,'DEV1')
+      DevOpt=1;
+  elseif strcmpi(SHIMMING_OPT.DevOpt,'DEV2')
+      DevOpt=2;
+  elseif strcmpi(SHIMMING_OPT.DevOpt,'DEV3')
+      DevOpt=3;
+  elseif strcmpi(SHIMMING_OPT.DevOpt,'dB')
+      DevOpt=4;
+  end
+  DevOpt=int32(DevOpt);
+  if strcmpi(SIMUL_DATA.Bcomponent,'x')
+    Bcomponent=1;
+  elseif strcmpi(SIMUL_DATA.Bcomponent,'y')
+    Bcomponent=2;
+  elseif strcmpi(SIMUL_DATA.Bcomponent,'z')
+    Bcomponent=3;
+  elseif strcmpi(SIMUL_DATA.Bcomponent,'mag')
+    Bcomponent=0;
+  end
+  Bcomponent=int32(Bcomponent);
+  if variable_conf
+      var_conf=int32(1);
+  else
+      var_conf=int32(0);
+  end
+  for np=1:npar
+    [deviation(np)] = ideal_dipole_effect_interface(nvars,x_input(np,:),PM_AngleVar_type,...
+                  PM_AngleVar_step,SHIMMING_OPT.PM_posX,SHIMMING_OPT.PM_posY,SHIMMING_OPT.PM_posZ,...
+                  SHIMMING_OPT.cubo_dimU2_shim_ref,...
+                  SHIMMING_OPT.cubo_dimV2_shim_ref,...
+                  SHIMMING_OPT.cubo_dimW2_shim_ref,...
+                  SHIMMING_OPT.B5,DevOpt,int32(POINTS.Npoint),POINTS.xp,POINTS.yp,POINTS.zp,...
+                  Bcomponent,Nmax,...
+                  int32(PM_presence_save),var_conf,Jresidua_magneti);
+  end
+else
+  for np=1:npar
+    deviation(np) = ideal_dipole_effect(x_input(np,:),SHIMMING_OPT,POINTS,SIMUL_DATA,Jresidua_magneti,...
+                    PM_presence_save,variable_conf);
+  end
+end
+return
+end
+
+
+
+function deviation = ideal_dipole_effect(x_input,SHIMMING_OPT,POINTS,SIMUL_DATA,J,...
+                     PM_presence_save,variable_conf)
+Nmax=length(PM_presence_save);
+PM_presence=PM_presence_save;
+if strcmpi(SHIMMING_OPT.PM_AngleVar_type,'C')
+  dir_mag_shim(PM_presence>0)=x_input;
+elseif strcmpi(SHIMMING_OPT.PM_AngleVar_type,'D')
+  dir_mag_shim(PM_presence>0)=(x_input-1)*SHIMMING_OPT.PM_AngleVar_step;
+end
+dir_mag_shim=transpose(dir_mag_shim);
+if variable_conf
+    PM_presence(dir_mag_shim>=360)=0;
+end
+xdip=zeros(Nmax,1);
+ydip=zeros(Nmax,1);
+zdip=zeros(Nmax,1);
+angle=zeros(Nmax,1);
+cubo_dimU2=zeros(Nmax,1);
+cubo_dimV2=zeros(Nmax,1);
+cubo_dimW2=zeros(Nmax,1);
+Ndipoli_tot=0;
+%
+for ii=1:Nmax
+  if PM_presence(ii) > 0
+    Ndipoli_tot=Ndipoli_tot+1;
+    xdip(Ndipoli_tot,1)=SHIMMING_OPT.PM_posX(ii,1);
+    ydip(Ndipoli_tot,1)=SHIMMING_OPT.PM_posY(ii,1);
+    zdip(Ndipoli_tot,1)=SHIMMING_OPT.PM_posZ(ii,1);
+    angle(Ndipoli_tot,1)=dir_mag_shim(ii,1);
+    cubo_dimU2(Ndipoli_tot,1)=SHIMMING_OPT.cubo_dimU2_shim_ref;
+    cubo_dimV2(Ndipoli_tot,1)=SHIMMING_OPT.cubo_dimV2_shim_ref;
+    cubo_dimW2(Ndipoli_tot,1)=SHIMMING_OPT.cubo_dimW2_shim_ref;
+  end
+end
+%
+if Ndipoli_tot > 0
+  BFIELD.Bx5=zeros(POINTS.Npoint,1);
+  BFIELD.By5=zeros(POINTS.Npoint,1);
+  BFIELD.Bz5=zeros(POINTS.Npoint,1);
+  emme_tot=J.*cubo_dimU2(1:Ndipoli_tot,1).*...
+              cubo_dimV2(1:Ndipoli_tot,1).*...
+              cubo_dimW2(1:Ndipoli_tot,1);
+  emme(1,:)=emme_tot.*cos(angle(1:Ndipoli_tot,1)/180*pi);
+  emme(2,:)=emme_tot.*sin(angle(1:Ndipoli_tot,1)/180*pi);
+  emme(3,:)=0;
+  for nd=1:Ndipoli_tot
+    erre(1,:)=POINTS.xp(:,1)-xdip(nd,1);
+    erre(2,:)=POINTS.yp(:,1)-ydip(nd,1);
+    erre(3,:)=POINTS.zp(:,1)-zdip(nd,1);
+    erremod=vecnorm(erre,2,1);
+    prod=sum(emme(:,nd).*erre,1);
+    b1=(3*erre.*(prod./(erremod.^5))-emme(:,nd)./(erremod.^3))/(4*pi);
+    BFIELD.Bx5(:,1)=BFIELD.Bx5(:,1)+transpose(b1(1,:));
+    BFIELD.By5(:,1)=BFIELD.By5(:,1)+transpose(b1(2,:));
+    BFIELD.Bz5(:,1)=BFIELD.Bz5(:,1)+transpose(b1(3,:));
+  end
+  B5 = util.estrai_output(SIMUL_DATA,BFIELD);
+else
+  B5=zeros(length(SHIMMING_OPT.B5),1);
+end
+B5_tot=SHIMMING_OPT.B5+B5;
+if strcmpi(SHIMMING_OPT.DevOpt,'DEV1')
+  [~,~,~,deviation,~] = util.variability(B5_tot);
+elseif strcmpi(SHIMMING_OPT.DevOpt,'DEV2')
+  [~,~,~,~,deviation] = util.variability(B5_tot);
+elseif strcmpi(SHIMMING_OPT.DevOpt,'DEV3')
+  [~,~,~,deviation] = util.variability3(B5_tot);
+elseif strcmpi(SHIMMING_OPT.DevOpt,'dB')
+  [~,~,deviation] = util.variability_delta(B5_tot);
+end
+return
+end
 
 function deviation = deviation_in_sphere3(x_input,MAGNETI_GEO,TEMPERATURE,MAGNETI_STATO,MATERIALI,SIMUL_DATA,...
-                                                  SHIMMING_OPT,SHIMMING_GEO,POINTS,ideal_dipole,Jresidua_magneti)
-global Neval_function
-global Neval_function_write
-global Method_Actual
-global PM_position
-global PM_presence_save
+                                                  SHIMMING_OPT,SHIMMING_GEO,POINTS,ideal_dipole,Jresidua_magneti,...
+                                                  PM_presence_save,variable_conf)
 
-if PM_position
-  [dir_mag_shim,PM_presence] = from_input_to_PM(x_input);
-else
-  [dir_mag_shim,PM_presence] = from_input_to_PM2(x_input,SHIMMING_OPT,PM_presence_save);
-end
+[dir_mag_shim,PM_presence] = from_input_to_PM(x_input,SHIMMING_OPT,PM_presence_save,variable_conf);
 
 %------------------------------------------------------
 %  Input geometrico configurazione shimming
@@ -1196,10 +1259,5 @@ elseif strcmpi(SHIMMING_OPT.DevOpt,'dB')
   [~,~,deviation] = util.variability_delta(B5_tot);
 end
 
-Neval_function=Neval_function+1;
-if mod(Neval_function,100)==0 && Neval_function_write
-    fprintf('%s Fval: %d Added magnets: %d - Deviation: %.1f\n',Method_Actual,...
-    Neval_function,MAGNETI_GEO.Ndipoli_tot,deviation);
-end
 return
 end

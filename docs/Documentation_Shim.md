@@ -133,21 +133,18 @@ if `restart` = true
 
    Value `starting_state`: define the name of the Matlab file which contains the result of the previous optimization process.
 
-Value `Global_Algorithm`: Define the type of Global Optimization algorithm. Values are: `GA` Genetic Algorithm, `SW` Particle Swarm Optimization Algorithm, `SA` Simulated annealing Optimization Algorithm, `WO` Whale Optimization Algorithm.
+Value `Global_Algorithm`: Define the type of Global Optimization algorithm. Values are: `GA` Genetic Algorithm, `SW` Particle Swarm Optimization Algorithm, `WO` Whale Optimization Algorithm.
 
 Value `Local_Algorithm`: Define the type of Local Optimization algorithm. 
-Values are:  `PS` Patternsearch Optimization Algorithm, `FM` Fmincon Optimization Algorithm, `LSQ+MC` Least Square combined with Montecarlo, `PS+MC` Patternsearch combined with Montecarlo, `FM+MC` Fmincon combined with Montecarlo, `MC` pure Montecarlo.
+Values are:  `PS` Patternsearch Optimization Algorithm, `FM` Fmincon Optimization Algorithm, `LSQ+MC` Least Square combined with Montecarlo, `SA` Simulated annealing Optimization Algorithm.
 
 Value `Tolerance`: parameters of the optimization Matlab algorithms.
 
-For the 'GA' algorithm the following additional parameters can be set:
+Value `FreezePM`: logic variable used to fix the number and position of PMs after the Global Optimization. If `FreezePM` = true (default) the number of PMs in the Local Optimization is kept fixed to the ones defined by the Global Optimization. Otherwise, their number and position can be changed during the Local Optimization.
 
-Value `MaxGenerations1`, Value `MaxStallGenerations`, Value `PopulationSize`.
+Value `Local_Var_input`: define the variation (in degrees and positive/negative) of the variables during Local Optimization. Default is 1 degree.
 
-Value `MutationRate` defines the mutation rules for ga algorithm. If `MutationRate` = 0, the default Gaussian mutation function is adopted. If `MutationRate` > 0 the uniform function is used as mutation function with rate equal to the value `MutationRate`.
-
-
-
+Value `MC_extraction`: number of Montecarlo random extractions used in the `LSQ+MC` algorithm. Default is 1000.
 
 
 In example 1, the PMs are cubic with size (12x12x12) mm<sup>3</sup> of material code 1.<br>
@@ -171,8 +168,6 @@ dev_to_be_optimized='DEV1'
 ending_state='Run1.mat'
 restart=false
 starting_state='Run1.mat'
-MaxGenerations1=100
-MaxStallGenerations=50
 Tolerance=1e-4
 Global_Algorithm='GA'
 ```
@@ -195,8 +190,6 @@ dev_to_be_optimized='DEV1'
 ending_state='Run2.mat'
 restart=true
 starting_state='Run1.mat'
-MaxGenerations1=100
-MaxStallGenerations=50
 Tolerance=1e-4
 ```
 
