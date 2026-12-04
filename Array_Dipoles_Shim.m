@@ -14,7 +14,7 @@ function Array_Dipoles_Shim(varargin)
 %
 % Author: O. Bottauscio (first version: 2025)
 %-------------------------------------------------------------------------
-Code_Version='2.3.0';
+Code_Version='2.3.1';
 
 fprintf('Code: Array_Dipoles_Shim, Version: %s\n',Code_Version);
 DirRun=pwd;   %Directory di run
@@ -452,7 +452,13 @@ elseif strcmpi(SHIMMING_OPT.DevOpt,'dB')
 end
 
 if SHIMMING_OPT.Run == 1
-    mkdir(SHIMMING_OPT.ShimmingDir);
+% Check if directory exists
+    if isfolder(SHIMMING_OPT.ShimmingDir) == true
+       FileTypesToErase = {'.txt','.mat'};
+       EraseFileContents(SHIMMING_OPT.ShimmingDir, FileTypesToErase);
+    else
+      mkdir(SHIMMING_OPT.ShimmingDir);
+    end
 end
 filemat=append(SHIMMING_OPT.ShimmingDir,'\',SHIMMING_OPT.ending_state);
 if MAGNETI_GEO_PREVIOUS.exist
@@ -516,6 +522,23 @@ if evaluation_opt > SHIMMING_OPT.original_deviation
 end
 
 end
+
+function EraseFileContents(FullDirectory, FileTypesToErase)
+%ERASEFILECONTENTS Erases files of specified types in directory
+for i = 1:length(FileTypesToErase)
+    ThisFileType = FileTypesToErase{i};
+    ThisFileTypePattern = strcat('*',ThisFileType);
+    FullFilePattern = fullfile(FullDirectory, ThisFileTypePattern); 
+    TheFiles = dir(FullFilePattern);
+    for j = 1:length(TheFiles)
+      BaseFileName = TheFiles(j).name;
+      FullFileName = fullfile(FullDirectory, BaseFileName);
+      delete(FullFileName);
+    end
+end
+return
+end
+
 
 function newPM_position = position_PM_added(SHIMMING_OPT,SHIMMING_GEO,Delta_magnets)
 newPM_position=zeros(Delta_magnets,3);
