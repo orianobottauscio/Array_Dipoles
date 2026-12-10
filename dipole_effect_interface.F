@@ -7,7 +7,7 @@ C     .F file needs to be preprocessed to generate .for equivalent
 C     
 #endif
 C     
-C     ideal_dipole_effect_interface.f
+C     dipole_effect_interface.f
 C
 C     This is a MEX-file for MATLAB.
 C     Copyright 1984-2018 The MathWorks, Inc.
@@ -18,17 +18,17 @@ C                   PM_AngleVar_step,PM_posX,PM_posY,PM_posZ,
 C                   cubo_dimU2_shim_ref,cubo_dimV2_shim_ref,cubo_dimW2_shim_ref,
 C                   B5,DevOpt,Npoint,xp,yp,zp,Bcomponent,
 C                   Nmax,PM_presence_saved,variable_conf,
-C                   Jresidua_magneti
+C                   Jresidua_magneti,ideal_dipole
 C    Variabili OUTPUT modificate:
 C          deviation
 C
 C     Call structure
-C     [deviation] = ideal_dipole_effect_interface(Nvars,x_input,PM_AngleVar_type,
+C     [deviation] = dipole_effect_interface(Nvars,x_input,PM_AngleVar_type,
 C                   PM_AngleVar_step,PM_posX,PM_posY,PM_posZ,
 C                   cubo_dimU2_shim_ref,cubo_dimV2_shim_ref,cubo_dimW2_shim_ref,
 C                   B5,DevOpt,Npoint,xp,yp,zp,Bcomponent,
 C                   Nmax,PM_presence_saved,
-C                   variable_conf,Jresidua_magneti)
+C                   variable_conf,Jresidua_magneti,ideal_dipole)
 C======================================================================                                
 C     Gateway routine
       subroutine mexFunction(nlhs, plhs, nrhs, prhs)
@@ -75,6 +75,7 @@ C     Pointers to input/output mxArrays:
       mwPointer PM_presence_saved_ptr
       mwPointer variable_conf_ptr
       mwPointer Jresidua_magneti_ptr
+      mwPointer ideal_dipole_ptr
       mwPointer y1_ptr
 
 C     Array information:
@@ -93,6 +94,7 @@ C     Array information:
       mwPointer mrows19, ncols19   !PM_presence_saved_ptr
       mwPointer mrows20, ncols20   !variable_conf_ptr
       mwPointer mrows21, ncols21   !Jresidua_magneti_ptr
+      mwPointer mrows22, ncols22   !ideal_dipole_ptr
       
       mwSize size1
       mwSize size2
@@ -109,6 +111,7 @@ C     Array information:
       mwSize size19
       mwSize size20
       mwSize size21
+      mwSize size22
 
 C     Arguments for computational routine:
       INTEGER(4) Nvars
@@ -118,6 +121,7 @@ C     Arguments for computational routine:
       INTEGER(4) Bcomponent
       INTEGER(4) Nmax
       INTEGER(4) variable_conf
+      integer(4) ideal_dipole
       INTEGER(4), allocatable ::  PM_presence_saved(:)
       REAL(8) PM_AngleVar_step
       REAL(8) cubo_dimU2_shim_ref
@@ -169,6 +173,8 @@ C     Get the size of the input array.
       ncols20=mxGetN(prhs(20))
       mrows21=mxGetM(prhs(21))
       ncols21=mxGetN(prhs(21))
+      mrows22=mxGetM(prhs(22))
+      ncols22=mxGetN(prhs(22))
 
 C     Create Fortran array from the input argument.
 
@@ -193,6 +199,7 @@ C     Create Fortran array from the input argument.
       PM_presence_saved_ptr = mxGetPr(prhs(19))
       variable_conf_ptr = mxGetPr(prhs(20))
       Jresidua_magneti_ptr = mxGetDoubles(prhs(21))
+      ideal_dipole_ptr = mxGetPr(prhs(22))
       
       size1 = mrows1*ncols1
       call mxCopyPtrToInteger4(Nvars_ptr,Nvars,size1)
@@ -213,6 +220,8 @@ C     Create Fortran array from the input argument.
      +     PM_presence_saved,size19)
       size20 = mrows20*ncols20
       call mxCopyPtrToInteger4(variable_conf_ptr,variable_conf,size20)
+      size22 = mrows22*ncols22
+      call mxCopyPtrToInteger4(ideal_dipole_ptr,ideal_dipole,size22)
 !
       size2 = mrows2*ncols2
       allocate(x_input(Nvars))
@@ -255,7 +264,7 @@ C     Create matrix for the return argument.
       y1_ptr = mxGetPr(plhs(1))
 
 C     Call the computational subroutine.
-      CALL ideal_dipole_effect(Nvars,x_input,
+      CALL dipole_effect(Nvars,x_input,
      +   PM_AngleVar_type,PM_AngleVar_step,
      +   PM_posX,PM_posY,PM_posZ,
      +   cubo_dimU2_shim_ref,
@@ -263,7 +272,7 @@ C     Call the computational subroutine.
      +   cubo_dimW2_shim_ref,
      +   B5,DevOpt,Npoint,xp,yp,zp,Bcomponent,
      +   Nmax,PM_presence_saved,variable_conf,
-     +   Jresidua_magneti,
+     +   Jresidua_magneti,ideal_dipole,
      +   deviation)
       
 C     Load the data into y_ptr, which is the output to MATLAB.
@@ -272,7 +281,7 @@ C     Load the data into y_ptr, which is the output to MATLAB.
       return
       end
       
-      SUBROUTINE ideal_dipole_effect(Nvars,x_input,
+      SUBROUTINE dipole_effect(Nvars,x_input,
      +   PM_AngleVar_type,PM_AngleVar_step,
      +   PM_posX,PM_posY,PM_posZ,
      +   cubo_dimU2_shim_ref,
@@ -280,7 +289,7 @@ C     Load the data into y_ptr, which is the output to MATLAB.
      +   cubo_dimW2_shim_ref,
      +   B5,DevOpt,Npoint,xp,yp,zp,Bcomponent,
      +   Nmax,PM_presence_saved,variable_conf,
-     +   Jresidua_magneti,
+     +   Jresidua_magneti,ideal_dipole,
      +   deviation)
       use, intrinsic :: iso_fortran_env
       use, intrinsic :: ieee_arithmetic
@@ -295,6 +304,7 @@ C     Load the data into y_ptr, which is the output to MATLAB.
       INTEGER(4) Nmax
       INTEGER(4) PM_presence_saved(Nmax)
       INTEGER(4) variable_conf
+      INTEGER(4) ideal_dipole
       REAL(8) PM_AngleVar_step
       REAL(8) cubo_dimU2_shim_ref
       REAL(8) cubo_dimV2_shim_ref
@@ -334,7 +344,7 @@ C     Load the data into y_ptr, which is the output to MATLAB.
       REAL(8) prod
       REAL(8) erremod
       REAL(8) nan_value
-      
+      REAL(8) U2(3)
 !
       allocate(PM_presence(Nmax))
       allocate(dir_mag_shim(Nmax))
@@ -383,32 +393,47 @@ C     Load the data into y_ptr, which is the output to MATLAB.
         Bx5=0.d0
         By5=0.d0
         Bz5=0.d0
-        DO nd=1,Ndipoli_tot
-          emme_tot=Jresidua_magneti*cubo_dimU2(nd)*
-     +                              cubo_dimV2(nd)*
-     +                              cubo_dimW2(nd)
-          emme(1)=emme_tot*cos(angle(nd)/180.D0*PI)
-          emme(2)=emme_tot*sin(angle(nd)/180.D0*PI)
-          emme(3)=0.d0
-          DO np=1,Npoint
-            erre(1)=xp(np)-xdip(nd)
-            erre(2)=yp(np)-ydip(nd)
-            erre(3)=zp(np)-zdip(nd)
-            erremod=norm2(erre)
-            prod=emme(1)*erre(1)+
-     +           emme(2)*erre(2)+
-     +           emme(3)*erre(3)
-            Bx5(np)=Bx5(np)+
-     +       (3.d0*erre(1)*(prod/(erremod**5))-emme(1)/
-     +       (erremod**3))/(4.d0*PI)
-            By5(np)=By5(np)+
-     +       (3.d0*erre(2)*(prod/(erremod**5))-emme(2)/
-     +       (erremod**3))/(4.d0*PI)
-            Bz5(np)=Bz5(np)+
-     +       (3.d0*erre(3)*(prod/(erremod**5))-emme(3)/
-     +       (erremod**3))/(4.d0*PI)
-          ENDDO
-        ENDDO
+        
+        IF(ideal_dipole==1) THEN
+!--------Dipolo ideale---------------------------      
+         DO nd=1,Ndipoli_tot
+           emme_tot=Jresidua_magneti*cubo_dimU2(nd)*
+     +                               cubo_dimV2(nd)*
+     +                               cubo_dimW2(nd)
+           emme(1)=emme_tot*cos(angle(nd)/180.D0*PI)
+           emme(2)=emme_tot*sin(angle(nd)/180.D0*PI)
+           emme(3)=0.d0
+           DO np=1,Npoint
+             erre(1)=xp(np)-xdip(nd)
+             erre(2)=yp(np)-ydip(nd)
+             erre(3)=zp(np)-zdip(nd)
+             erremod=norm2(erre)
+             prod=emme(1)*erre(1)+
+     +            emme(2)*erre(2)+
+     +            emme(3)*erre(3)
+             Bx5(np)=Bx5(np)+
+     +        (3.d0*erre(1)*(prod/(erremod**5))-emme(1)/
+     +        (erremod**3))/(4.d0*PI)
+             By5(np)=By5(np)+
+     +        (3.d0*erre(2)*(prod/(erremod**5))-emme(2)/
+     +        (erremod**3))/(4.d0*PI)
+             Bz5(np)=Bz5(np)+
+     +        (3.d0*erre(3)*(prod/(erremod**5))-emme(3)/
+     +        (erremod**3))/(4.d0*PI)
+           ENDDO
+         ENDDO
+        ELSE
+!--------Dipolo con fattore di forma---------------------------      
+         DO nd=1,Ndipoli_tot
+           U2(1)=sin(angle(nd)/180.D0*PI)
+           U2(2)=-cos(angle(nd)/180.D0*PI)
+           U2(3)=0.D0
+           CALL f_plus2_par(Npoint,Bx5,By5,Bz5,
+     +         xdip(nd),ydip(nd),zdip(nd),U2,
+     +         cubo_dimU2(nd),cubo_dimV2(nd),cubo_dimW2(nd),
+     +         Jresidua_magneti,xp,yp,zp)
+         ENDDO
+        ENDIF
         IF(Bcomponent==1)THEN
          B5=B5+Bx5
         ELSEIF(Bcomponent==2)THEN
@@ -428,6 +453,21 @@ C     Load the data into y_ptr, which is the output to MATLAB.
       ELSEIF(DevOpt==4)THEN   !dB
         call variability_delta(Npoint,B5,deviation)
       ENDIF
+      
+      
+      deallocate(xdip)
+      deallocate(ydip)
+      deallocate(zdip)
+      deallocate(angle)
+      deallocate(cubo_dimU2)
+      deallocate(cubo_dimV2)
+      deallocate(cubo_dimW2)
+      deallocate(PM_presence)
+      deallocate(dir_mag_shim)
+      deallocate(iii)
+      if(allocated(Bx5)) deallocate(Bx5)
+      if(allocated(By5)) deallocate(By5)
+      if(allocated(Bz5)) deallocate(Bz5)
       RETURN
       END
       
@@ -484,5 +524,316 @@ C     Load the data into y_ptr, which is the output to MATLAB.
       Bmax=maxval(abs(B5))
       B0=abs(B5(Npoint))
       DEV3_ppm=(Bmax-Bmin)/B0*1e6
+      return
+      end
+      
+      
+      SUBROUTINE f_plus2_par(Npoint,Bx5,By5,Bz5,
+     +         xdip,ydip,zdip,U2,
+     +         dimU,dimV,dimW,valore_Jr,xp,yp,zp)
+!--------------------------------------------------------------------
+! Dipole Plus parallelo (Hegel-Herbert)
+!--------------------------------------------------------------------
+      IMPLICIT NONE
+      integer(4) Npoint
+      real(8) Bx5(Npoint)
+      real(8) By5(Npoint)
+      real(8) Bz5(Npoint)
+      REAL(8) xp(Npoint)
+      REAL(8) yp(Npoint)
+      REAL(8) zp(Npoint)
+      real(8) xdip
+      real(8) ydip
+      real(8) zdip
+      real(8) U2(3)
+      real(8) dimU
+      real(8) dimV
+      real(8) dimW
+      real(8) valore_Jr
+      real(8) drif(3,3)
+      integer(4) k
+      integer(4) l
+      integer(4) m
+      real(8) phi
+      real(8) the
+      real(8) psi
+      real(8) r(3,3)      
+      real(8) rt(3,3)      
+      real(8) PI
+
+      real(8), allocatable :: Hu(:)
+      real(8), allocatable :: Hv(:)
+      real(8), allocatable :: Hw(:)
+      real(8), allocatable :: Hx(:)
+      real(8), allocatable :: Hy(:)
+      real(8), allocatable :: Hz(:)
+      
+      real(8), allocatable :: uP(:)
+      real(8), allocatable :: vP(:)
+      real(8), allocatable :: wP(:)
+      real(8), allocatable :: a(:)
+      real(8), allocatable :: a1(:)
+      real(8), allocatable :: a2(:)
+      real(8), allocatable :: a3(:)
+      real(8), allocatable :: b1(:)
+      real(8), allocatable :: b2(:)
+
+      PI=ACOS(-1.D0)
+
+!  Sistema magnete rispetto a master
+      drif(1,1)=xdip
+      drif(1,2)=ydip
+      drif(1,3)=zdip
+      drif(2,1)=xdip
+      drif(2,2)=ydip
+      drif(2,3)=zdip+dimW/2.D0
+      drif(3,1)=xdip+U2(1)
+      drif(3,2)=ydip+U2(2)
+      drif(3,3)=zdip
+      
+      call eultre(drif,phi,the,psi)
+      call matrot(phi,the,psi,r)
+      rt=transpose(r)   !matrice trasposta per trasformazione inversa
+
+      allocate(uP(Npoint))
+      allocate(vP(Npoint))
+      allocate(wP(Npoint))
+      
+!coord. punto di calcolo nel sistema magnete
+      call global_to_local_par(Npoint,xp,yp,zp,uP,vP,wP,drif,rt)
+
+      allocate(a(Npoint))
+      allocate(a1(Npoint))
+      allocate(a2(Npoint))
+      allocate(a3(Npoint))
+      allocate(b1(Npoint))
+      allocate(b2(Npoint))
+
+!Componenti B in sistema locale
+      allocate(Hu(Npoint))
+      allocate(Hv(Npoint))
+      allocate(Hw(Npoint))
+      Hu=0.D0
+      Hv=0.D0
+      Hw=0.D0
+      DO k=1,2
+       DO l=1,2
+        DO m=1,2
+         a=sqrt((uP+(-1.0)**k*dimU/2.D0)**2+(vP+(-1.0)**l*dimV/2.D0)**2+
+     +     (wP+(-1.0)**m*dimW/2.D0)**2)
+         Hu=Hu+(-1.0)**(k+l+m)*log(wP+(-1.0)**m*dimW/2.D0+a)
+         Hw=Hw+(-1.0)**(k+l+m)*log(uP+(-1.0)**k*dimU/2.D0+a)
+         a1=vP+(-1.0)**l*dimV/2.D0
+         a2=uP+(-1.0)**k*dimU/2.D0
+         b1=abs(uP+(-1.0)**k*dimU/2.D0)*(wP+(-1)**m*dimW/2.D0)
+         b2=abs(vP+(-1.0)**l*dimV/2.D0)*a
+         a3=atan(b1/b2)
+         Hv=Hv-(-1.0)**(k+l+m)*sign(1.d0,a1)*sign(1.d0,a2)*a3
+        ENDDO
+       ENDDO
+      ENDDO
+      Hu=Hu*valore_Jr/(4.D0*PI)
+      Hv=Hv*valore_Jr/(4.D0*PI)
+      Hw=Hw*valore_Jr/(4.D0*PI)
+      allocate(Hx(Npoint))
+      allocate(Hy(Npoint))
+      allocate(Hz(Npoint))
+
+      call vector_local_to_global_par(Npoint,Hu,Hv,Hw,Hx,Hy,Hz,r)
+      
+      Bx5=Bx5+Hx
+      By5=By5+Hy
+      Bz5=Bz5+Hz
+      
+      deallocate(a)
+      deallocate(a1)
+      deallocate(a2)
+      deallocate(a3)
+      deallocate(b1)
+      deallocate(b2)
+      deallocate(Hu)
+      deallocate(Hv)
+      deallocate(Hw)
+      deallocate(uP)
+      deallocate(vP)
+      deallocate(wP)
+      deallocate(Hx)
+      deallocate(Hy)
+      deallocate(Hz)
+      RETURN
+      END
+
+
+      subroutine global_to_local_par(Npoint,xp,yp,zp,uP,vP,wP,drif,r)
+!===================================================================
+!     Il Punto di coordinate (XP,YP,ZP) nel sistema master
+!     viene trasformato nel punto di coordinate (XPL,YPL,ZPL)
+!     del sistema locale definito da DRIF
+!===================================================================      
+      implicit none
+      integer(4) Npoint
+      real(8) xp(Npoint)
+      real(8) yp(Npoint)
+      real(8) zp(Npoint)
+      real(8) uP(Npoint)
+      real(8) vP(Npoint)
+      real(8) wP(Npoint)
+      real(8) drif(3,3)
+      real(8) r(3,3)
+      integer(4) np
+      real(8), allocatable :: vaus1(:,:)
+      real(8), allocatable :: vaus2(:,:)
+      allocate(vaus1(3,Npoint))
+      allocate(vaus2(3,Npoint))
+      vaus1(1,1:Npoint)=xp(1:Npoint)-drif(1,1)
+      vaus1(2,1:Npoint)=yp(1:Npoint)-drif(1,2)
+      vaus1(3,1:Npoint)=zp(1:Npoint)-drif(1,3)
+      do np=1,Npoint
+        call prod_matrice_vettore(r,vaus1(:,np),vaus2(:,np))
+      enddo
+      uP(1:Npoint)=vaus2(1,1:Npoint)
+      vP(1:Npoint)=vaus2(2,1:Npoint)
+      wP(1:Npoint)=vaus2(3,1:Npoint)
+      deallocate(vaus1)
+      deallocate(vaus2)
+      return
+      end
+
+
+      subroutine vector_local_to_global_par(Npoint,vxl,vyl,vzl,
+     +                                      vx,vy,vz,r)
+!===================================================================
+!       Dato un vettore di componenti (VXL,VYL,VZL) definite
+!       nel sistema locale individuato da DRIF viene trasformato nel
+!       vettore di componenti (VX,VY,VZ) del sistema master
+!===================================================================
+      implicit none
+      integer(4) Npoint
+      real(8) r(3,3)
+      real(8) vxl(Npoint)
+      real(8) vyl(Npoint)
+      real(8) vzl(Npoint)
+      real(8) vx(Npoint)
+      real(8) vy(Npoint)
+      real(8) vz(Npoint)
+      integer(4) np
+      real(8), allocatable :: vaus1(:,:)
+      real(8), allocatable :: vaus2(:,:)
+      allocate(vaus1(3,Npoint))
+      allocate(vaus2(3,Npoint))
+      vaus1(1,1:Npoint)=vxl(1:Npoint)
+      vaus1(2,1:Npoint)=vyl(1:Npoint)
+      vaus1(3,1:Npoint)=vzl(1:Npoint)
+      do np=1,Npoint
+        call prod_matrice_vettore(r,vaus1(:,np),vaus2(:,np))
+      enddo
+      vx(1:Npoint)=vaus2(1,1:Npoint)
+      vy(1:Npoint)=vaus2(2,1:Npoint)
+      vz(1:Npoint)=vaus2(3,1:Npoint)
+      deallocate(vaus1)
+      deallocate(vaus2)
+      return
+      end
+      
+      subroutine prod_matrice_vettore(r,vaus1,vaus2)
+      implicit none
+      integer(4) i
+      integer(4) j
+      real(8) r(3,3)
+      real(8) vaus1(3)
+      real(8) vaus2(3)
+      do i=1,3
+        vaus2(i)=0.d0
+        do j=1,3
+            vaus2(i)=vaus2(i)+r(i,j)*vaus1(j)
+        enddo
+      enddo
+      return
+      end
+
+      
+      subroutine eultre(drif,phi,the,psi)
+!===================================================================================
+!     ROUTINE PER DETERMINARE GLI ANGOLI DI EULERO CORRISPONDENTI
+!     AD UN SISTEMA DI RIFERIMENTO CARTESIANO DI
+!     ORIGINE                   XO,YO,ZO
+!     PUNTO SU ASSE ZETA        XZ,YZ,ZZ
+!     PUNTO SU ASSE X           XX,YX,ZX
+!
+!     GLI ANGOLI SONO:
+!
+!     PHI ROTAZIONE ATTORNO ALL'ASSE Z DEL RIFERIMENTO PRINCIPALE
+!     THE ROTAZIONE ATTORNO ALL'ASSE X DEL SISTEMA RUOTATO DI PHI
+!     PSI ROTAZIONE ATTORNO ALL'ASSE Z DEL SISTEMA RUOTATO DI PHI E THE
+!
+!     NOTAZIONE GOLDSTEIN
+!===================================================================================
+      implicit none
+      real(8) drif(3,3)
+      real(8) ux(3)
+      real(8) uz(3)
+      real(8) an(3)
+      real(8) phi
+      real(8) the
+      real(8) psi
+      real(8) eta1
+      real(8) ango
+!     TRASLAZIONE NELL'ORIGINE
+      uz=drif(2,1:3)-drif(1,1:3)
+      ux=drif(3,1:3)-drif(1,1:3)
+!     NORMALIZZAZIONE DEI VETTORI PZ E PX
+      ux=ux/norm2(ux)
+      uz=uz/norm2(uz)
+!     CALCOLO ANGOLO PHI DALLA DIREZIONE DEL PRODOTTO VETTORE
+      an(1)=-uz(2)
+      an(2)=uz(1)
+      an(3)=0.d0
+      phi = atan2(an(2),an(1))
+!     RICAVA THE DAL PRODOTTO SCALARE DI UZ E VERSORE ASSE Z
+      eta1=-uz(1)*sin(phi)+uz(2)*cos(phi)
+      if(eta1 <= 0.d0)then
+          the=acos(uz(3))
+      else
+          the=-acos(uz(3));
+      endif
+!     RICAVA PSI DAL PRODOTTO SCALARE DI UX CON IL VERSORE DELL'ASSE X RUOTATO
+      an(1)=cos(phi)
+      an(2)=sin(phi)
+      an(3)=0.d0
+      eta1=ux(1)*(-cos(the)*sin(phi))+
+     +     ux(2)*cos(the)*cos(phi)+
+     +     ux(3)*sin(the)
+      ango=dot_product(ux,an)
+      if(eta1 >= 0.d0)then
+          psi=acos(ango)
+      else
+          psi=-acos(ango)
+      endif
+      return
+      end
+      
+
+      subroutine matrot(phi,the,psi,r)
+!=========================================================================
+!     ROUTINE CHE CALCOLA LA MATRICE DI ROTAZIONE DATI GLI ANGOLI
+!     DI EULERO NOTAZIONE GOLDSTEIN
+!     {X}=[R]{X'}
+!=========================================================================
+      implicit none
+      real(8) phi
+      real(8) the
+      real(8) psi
+      real(8) r(3,3)      
+      r(1,1)=cos(psi)*cos(phi)-cos(the)*sin(phi)*sin(psi)
+      r(1,2)=-sin(psi)*cos(phi)-cos(the)*sin(phi)*cos(psi)
+      r(1,3)=sin(the)*sin(phi)
+!
+      r(2,1)=cos(psi)*sin(phi)+cos(the)*cos(phi)*sin(psi)
+      r(2,2)=-sin(psi)*sin(phi)+cos(the)*cos(phi)*cos(psi)
+      r(2,3)=-sin(the)*cos(phi)
+!
+      r(3,1)=sin(the)*sin(psi)
+      r(3,2)=sin(the)*cos(psi)
+      r(3,3)=cos(the)
       return
       end

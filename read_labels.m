@@ -352,15 +352,26 @@ end
 SIMUL_DATA.Type=upper(toml_data.simul.type);
 SIMUL_DATA.Bcomponent=toml_data.simul.component;
 % Read type of magnet model
-if isfield(toml_data.simul,'reaction')
-   SIMUL_DATA.reaction=toml_data.simul.reaction;
+if isfield(toml_data.simul,'dipole_ideal')
+   SIMUL_DATA.dipole_ideal=toml_data.simul.dipole_ideal;
 else
-   SIMUL_DATA.reaction=true;
+   SIMUL_DATA.dipole_ideal=true; 
 end
-if isfield(toml_data.simul,'NL')
-    SIMUL_DATA.NL=toml_data.simul.NL;
+
+if SIMUL_DATA.dipole_ideal
+    SIMUL_DATA.reaction=false;
+    SIMUL_DATA.NL=false;
 else
-    SIMUL_DATA.NL=true;
+  if isfield(toml_data.simul,'reaction')
+     SIMUL_DATA.reaction=toml_data.simul.reaction;
+  else
+     SIMUL_DATA.reaction=true;
+  end
+  if isfield(toml_data.simul,'NL')
+      SIMUL_DATA.NL=toml_data.simul.NL;
+  else
+      SIMUL_DATA.NL=true;
+  end
 end
 return
 end

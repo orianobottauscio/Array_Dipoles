@@ -14,7 +14,7 @@ function Array_Dipoles_Shim(varargin)
 %
 % Author: O. Bottauscio (first version: 2025)
 %-------------------------------------------------------------------------
-Code_Version='2.3.1';
+Code_Version='2.4.2';
 
 fprintf('Code: Array_Dipoles_Shim, Version: %s\n',Code_Version);
 DirRun=pwd;   %Directory di run
@@ -160,13 +160,17 @@ elseif strcmpi(SHIMMING_OPT.PM_AngleVar_type,'C')
 end
 % Tipo di funzione obiettivo
 if SIMUL_DATA.reaction || SIMUL_DATA.NL
-   fprintf('Optimization with non-ideal magnets\n');
-   ideal_dipole=0;
+   fprintf('Optimization with non-ideal magnets with reaction or NL\n');
    Jresidua_magneti=0;   %Non usato
    Opt_parallel=true;  %utilizza ottimizzazione parallela
 else
-   fprintf('Optimization with ideal magnets\n');
-   ideal_dipole=1;
+   if SIMUL_DATA.dipole_ideal
+     fprintf('Optimization with ideal magnets\n');
+     ideal_dipole=1;
+   else
+     fprintf('Optimization with non-ideal magnets\n');
+     ideal_dipole=0;
+   end
    Temperature_magneti=TEMPERATURE.Tactual;
    nmat=SHIMMING_OPT.PM_material;
    Jresidua_ref=MATERIALI.JrNL(nmat,1);
@@ -176,18 +180,16 @@ else
    Opt_parallel=true;  %utilizza ottimizzazione parallela
 end
 
-Mex_FORTRAN=true;
-f = define_handle_function([],MAGNETI_GEO,TEMPERATURE,MAGNETI_STATO,MATERIALI,SIMUL_DATA,...
-                           SHIMMING_OPT,SHIMMING_GEO,POINTS,ideal_dipole,Jresidua_magneti,...
-                           PM_presence_save,variable_conf,Mex_FORTRAN);
-
+Mex_FORTRAN=true;   %Per attivare o meno Mex Fortran in routine della function handle
 %---------------------------------------------------------------
 %  Section of Genetic Algorithm optimization
 %---------------------------------------------------------------
-Tolerance=SHIMMING_OPT.Tolerance;
-computational_time_GA=0;
-evaluation_optGA=[];
-OutputGA=[];
+
+% Definizione function handle per Global Optimization
+x_input=zeros(1,nvars);  %solo per inizializzazione per function haldle
+f = define_handle_function(x_input,MAGNETI_GEO,TEMPERATURE,MAGNETI_STATO,MATERIALI,SIMUL_DATA,...
+                           SHIMMING_OPT,SHIMMING_GEO,POINTS,ideal_dipole,Jresidua_magneti,...
+                           PM_presence_save,variable_conf,Mex_FORTRAN);
 
 k = strfind(SHIMMING_OPT.Global_Algorithm,'GA');
 if ~isempty(k)
@@ -195,6 +197,25 @@ if ~isempty(k)
     SHIMMING_OPT.Global_Algorithm=aus(1:2);
     nGARun=str2num(aus(3:end));
 end
+
+% Eventuale definizione vincolo sul numero di magneti max da aggiungere (solo per GA)
+SHIMMING_OPT.flag_limitPM=false;   %Default senza limiti sui PM
+if strcmpi(SHIMMING_OPT.Global_Algorithm,'GA')
+  if SHIMMING_OPT.MaxPM_added > 0
+    if SHIMMING_OPT.MaxPM_added < nvars
+      SHIMMING_OPT.flag_limitPM=true;   %Attiva controllo su limite massimo magneti aggiunti essendo nvars superiore al limite
+    end
+  end
+end
+if SHIMMING_OPT.flag_limitPM
+  fprintf('Limit on added PMs active - Limit value: %d\n',SHIMMING_OPT.MaxPM_added);
+end
+fc = @(x_input) myconstraint(x_input,SHIMMING_OPT,PM_presence_save,variable_conf);
+
+Tolerance=SHIMMING_OPT.Tolerance;
+computational_time_GA=0;
+evaluation_optGA=[];
+OutputGA=[];
 
 if strcmpi(SHIMMING_OPT.Global_Algorithm,'GA')
   start_optimization = tic;
@@ -211,7 +232,8 @@ if strcmpi(SHIMMING_OPT.Global_Algorithm,'GA')
       'MaxStallGenerations', MaxStallGenerations, ... % Si ferma appena il grafico si appiattisce
       'CrossoverFraction', CrossoverFraction, ...   % 50% mutazione, 50% crossover
       'EliteCount', EliteCount, ...            % Minima conservazione per evitare cloni
-      'UseParallel', Opt_parallel, ...    
+      'UseParallel', Opt_parallel, ...    %Opt_parallel
+      'UseVectorized', false, ...
       'PlotFcn', {@gaplotdistance,@gaplotbestf});    %@gaplotscores
 
   % Ciclo di nGARun riavvii intelligenti
@@ -233,7 +255,7 @@ if strcmpi(SHIMMING_OPT.Global_Algorithm,'GA')
           randomPop = round(x_input_Min + lhsdesign(PopulationSize - nPerturbed, nvars) .* (x_input_Max - x_input_Min));
           options.InitialPopulationMatrix = [bestX; perturbedPop(1:end-1, :); randomPop];
       end
-      [x,fval,exitflagGA,OutputGA] = ga(f,nvars,[],[],[],[],x_input_Min,x_input_Max,[],intcon,options);
+      [x,fval,exitflagGA,OutputGA] = ga(f,nvars,[],[],[],[],x_input_Min,x_input_Max,fc,intcon,options);
       if fval < bestFval
           bestFval = fval;
           bestX = x;
@@ -300,10 +322,8 @@ end
 %  Section of Local Algorithm optimization
 %---------------------------------------------------------------
 
-% Ridefinisco la funziona handle per aggiornare i parametri aggiuntivi
-% oltre x_input
-
-f = define_handle_function([],MAGNETI_GEO,TEMPERATURE,MAGNETI_STATO,MATERIALI,SIMUL_DATA,...
+% Ridefinisco la funziona handle per aggiornare i parametri
+f = define_handle_function(x_input_good_rid,MAGNETI_GEO,TEMPERATURE,MAGNETI_STATO,MATERIALI,SIMUL_DATA,...
                            SHIMMING_OPT,SHIMMING_GEO,POINTS,ideal_dipole,Jresidua_magneti,...
                            PM_presence_save,variable_conf,Mex_FORTRAN);
 
@@ -522,6 +542,36 @@ if evaluation_opt > SHIMMING_OPT.original_deviation
 end
 
 end
+
+
+
+function [c, ceq] = myconstraint(x_input,SHIMMING_OPT,PM_presence_save,variable_conf)
+npar=size(x_input,1);
+Nmax=length(PM_presence_save);
+ceq=[];
+if  ~SHIMMING_OPT.flag_limitPM
+  c=[];
+  return
+end
+PM_presence=PM_presence_save;
+dir_mag_shim=zeros(1,Nmax);
+c=zeros(npar,1);
+for np=1:npar
+  if strcmpi(SHIMMING_OPT.PM_AngleVar_type,'C')
+    dir_mag_shim(PM_presence>0)=x_input(np,1);
+  elseif strcmpi(SHIMMING_OPT.PM_AngleVar_type,'D')
+    dir_mag_shim(PM_presence>0)=(x_input(np,1)-1)*SHIMMING_OPT.PM_AngleVar_step;
+  end
+  dir_mag_shim=transpose(dir_mag_shim);
+  if variable_conf
+      PM_presence(dir_mag_shim>=360)=0;
+  end
+  nPM=sum(PM_presence);  %Numero di PM che verrebbero aggiunti
+  c(np,1) = nPM - SHIMMING_OPT.MaxPM_added;   % Vincolo che deve essere <= 0
+end
+return
+end
+
 
 function EraseFileContents(FullDirectory, FileTypesToErase)
 %ERASEFILECONTENTS Erases files of specified types in directory
@@ -843,6 +893,12 @@ else
   SHIMMING_OPT.MC_extraction=1000;  %Default: 1000
 end
 
+if isfield(toml_data.shimming.opt_rules,'MaxPM_added')
+  SHIMMING_OPT.MaxPM_added=toml_data.shimming.opt_rules.MaxPM_added;
+else
+  SHIMMING_OPT.MaxPM_added=0;
+end
+
 return
 end
 
@@ -1081,81 +1137,90 @@ function f = define_handle_function(x_input,MAGNETI_GEO,TEMPERATURE,MAGNETI_STAT
                            SHIMMING_OPT,SHIMMING_GEO,POINTS,ideal_dipole,Jresidua_magneti,...
                            PM_presence_save,variable_conf,Mex_FORTRAN)
 
-if ideal_dipole==1
-  f = @(x_input) objective_ideal(x_input,SIMUL_DATA,SHIMMING_OPT,POINTS,Jresidua_magneti,...
-                                 PM_presence_save,variable_conf,Mex_FORTRAN);
-else
+if SIMUL_DATA.reaction || SIMUL_DATA.NL
   f = @(x_input) deviation_in_sphere3(x_input,MAGNETI_GEO,TEMPERATURE,MAGNETI_STATO,MATERIALI,SIMUL_DATA,...
-                                              SHIMMING_OPT,SHIMMING_GEO,POINTS,ideal_dipole,Jresidua_magneti,...
+                                              SHIMMING_OPT,SHIMMING_GEO,POINTS,...
                                               PM_presence_save,variable_conf);
+else
+  if Mex_FORTRAN
+    nvars=int32(length(x_input));
+    Nmax=int32(SHIMMING_OPT.Ndipoli_tot_shim_max);
+    if strcmpi(SHIMMING_OPT.PM_AngleVar_type,'C')
+      PM_AngleVar_type=int32(1);
+      PM_AngleVar_step=0;
+    elseif strcmpi(SHIMMING_OPT.PM_AngleVar_type,'D')
+      PM_AngleVar_type=int32(2);
+      PM_AngleVar_step=SHIMMING_OPT.PM_AngleVar_step;
+    end
+    if strcmpi(SHIMMING_OPT.DevOpt,'DEV1')
+        DevOpt=1;
+    elseif strcmpi(SHIMMING_OPT.DevOpt,'DEV2')
+        DevOpt=2;
+    elseif strcmpi(SHIMMING_OPT.DevOpt,'DEV3')
+        DevOpt=3;
+    elseif strcmpi(SHIMMING_OPT.DevOpt,'dB')
+        DevOpt=4;
+    end
+    DevOpt=int32(DevOpt);
+    if strcmpi(SIMUL_DATA.Bcomponent,'x')
+      Bcomponent=1;
+    elseif strcmpi(SIMUL_DATA.Bcomponent,'y')
+      Bcomponent=2;
+    elseif strcmpi(SIMUL_DATA.Bcomponent,'z')
+      Bcomponent=3;
+    elseif strcmpi(SIMUL_DATA.Bcomponent,'mag')
+      Bcomponent=0;
+    end
+    Bcomponent=int32(Bcomponent);
+    if variable_conf
+        var_conf=int32(1);
+    else
+        var_conf=int32(0);
+    end
+    f = @(x_input) objective_ideal_Mex(x_input,SHIMMING_OPT,POINTS,ideal_dipole,Jresidua_magneti,...
+                                 PM_presence_save,nvars,Nmax,PM_AngleVar_type,PM_AngleVar_step,...
+                                 DevOpt,Bcomponent,var_conf);
+  else
+    f = @(x_input) objective_ideal_Matlab(x_input,SIMUL_DATA,SHIMMING_OPT,POINTS,ideal_dipole,Jresidua_magneti,...
+                                 PM_presence_save,variable_conf);
+  end
 end
 return
 end
 
-
-function deviation = objective_ideal(x_input,SIMUL_DATA,SHIMMING_OPT,POINTS,Jresidua_magneti,...
-                     PM_presence_save,variable_conf,Mex_FORTRAN)
+function deviation = objective_ideal_Mex(x_input,SHIMMING_OPT,POINTS,ideal_dipole,Jresidua_magneti,...
+                     PM_presence_save,nvars,Nmax,PM_AngleVar_type,PM_AngleVar_step,...
+                     DevOpt,Bcomponent,var_conf)
 npar=size(x_input,1);                                          
 deviation=zeros(npar,1);
+for np=1:npar
+  [deviation(np)] = dipole_effect_interface(nvars,x_input(np,:),PM_AngleVar_type,...
+                PM_AngleVar_step,SHIMMING_OPT.PM_posX,SHIMMING_OPT.PM_posY,SHIMMING_OPT.PM_posZ,...
+                SHIMMING_OPT.cubo_dimU2_shim_ref,...
+                SHIMMING_OPT.cubo_dimV2_shim_ref,...
+                SHIMMING_OPT.cubo_dimW2_shim_ref,...
+                SHIMMING_OPT.B5,DevOpt,int32(POINTS.Npoint),POINTS.xp,POINTS.yp,POINTS.zp,...
+                Bcomponent,Nmax,...
+                int32(PM_presence_save),var_conf,Jresidua_magneti,int32(ideal_dipole));
+end
+return
+end
 
-if Mex_FORTRAN
-  nvars=int32(length(x_input));
-  Nmax=int32(SHIMMING_OPT.Ndipoli_tot_shim_max);
-  if strcmpi(SHIMMING_OPT.PM_AngleVar_type,'C')
-    PM_AngleVar_type=int32(1);
-    PM_AngleVar_step=0;
-  elseif strcmpi(SHIMMING_OPT.PM_AngleVar_type,'D')
-    PM_AngleVar_type=int32(2);
-    PM_AngleVar_step=SHIMMING_OPT.PM_AngleVar_step;
-  end
-  if strcmpi(SHIMMING_OPT.DevOpt,'DEV1')
-      DevOpt=1;
-  elseif strcmpi(SHIMMING_OPT.DevOpt,'DEV2')
-      DevOpt=2;
-  elseif strcmpi(SHIMMING_OPT.DevOpt,'DEV3')
-      DevOpt=3;
-  elseif strcmpi(SHIMMING_OPT.DevOpt,'dB')
-      DevOpt=4;
-  end
-  DevOpt=int32(DevOpt);
-  if strcmpi(SIMUL_DATA.Bcomponent,'x')
-    Bcomponent=1;
-  elseif strcmpi(SIMUL_DATA.Bcomponent,'y')
-    Bcomponent=2;
-  elseif strcmpi(SIMUL_DATA.Bcomponent,'z')
-    Bcomponent=3;
-  elseif strcmpi(SIMUL_DATA.Bcomponent,'mag')
-    Bcomponent=0;
-  end
-  Bcomponent=int32(Bcomponent);
-  if variable_conf
-      var_conf=int32(1);
-  else
-      var_conf=int32(0);
-  end
-  for np=1:npar
-    [deviation(np)] = ideal_dipole_effect_interface(nvars,x_input(np,:),PM_AngleVar_type,...
-                  PM_AngleVar_step,SHIMMING_OPT.PM_posX,SHIMMING_OPT.PM_posY,SHIMMING_OPT.PM_posZ,...
-                  SHIMMING_OPT.cubo_dimU2_shim_ref,...
-                  SHIMMING_OPT.cubo_dimV2_shim_ref,...
-                  SHIMMING_OPT.cubo_dimW2_shim_ref,...
-                  SHIMMING_OPT.B5,DevOpt,int32(POINTS.Npoint),POINTS.xp,POINTS.yp,POINTS.zp,...
-                  Bcomponent,Nmax,...
-                  int32(PM_presence_save),var_conf,Jresidua_magneti);
-  end
-else
-  for np=1:npar
-    deviation(np) = ideal_dipole_effect(x_input(np,:),SHIMMING_OPT,POINTS,SIMUL_DATA,Jresidua_magneti,...
-                    PM_presence_save,variable_conf);
-  end
+function deviation = objective_ideal_Matlab(x_input,SIMUL_DATA,SHIMMING_OPT,POINTS,ideal_dipole,Jresidua_magneti,...
+                     PM_presence_save,variable_conf)
+npar=size(x_input,1);
+deviation=zeros(npar,1);
+for np=1:npar
+  deviation(np) = dipole_effect(x_input(np,:),SHIMMING_OPT,POINTS,SIMUL_DATA,Jresidua_magneti,...
+                  PM_presence_save,variable_conf,ideal_dipole);
 end
 return
 end
 
 
 
-function deviation = ideal_dipole_effect(x_input,SHIMMING_OPT,POINTS,SIMUL_DATA,J,...
-                     PM_presence_save,variable_conf)
+function deviation = dipole_effect(x_input,SHIMMING_OPT,POINTS,SIMUL_DATA,J,...
+                     PM_presence_save,variable_conf,ideal_dipole)
 Nmax=length(PM_presence_save);
 PM_presence=PM_presence_save;
 if strcmpi(SHIMMING_OPT.PM_AngleVar_type,'C')
@@ -1190,27 +1255,35 @@ for ii=1:Nmax
 end
 %
 if Ndipoli_tot > 0
-  BFIELD.Bx5=zeros(POINTS.Npoint,1);
-  BFIELD.By5=zeros(POINTS.Npoint,1);
-  BFIELD.Bz5=zeros(POINTS.Npoint,1);
-  emme_tot=J.*cubo_dimU2(1:Ndipoli_tot,1).*...
-              cubo_dimV2(1:Ndipoli_tot,1).*...
-              cubo_dimW2(1:Ndipoli_tot,1);
-  emme(1,:)=emme_tot.*cos(angle(1:Ndipoli_tot,1)/180*pi);
-  emme(2,:)=emme_tot.*sin(angle(1:Ndipoli_tot,1)/180*pi);
-  emme(3,:)=0;
-  for nd=1:Ndipoli_tot
-    erre(1,:)=POINTS.xp(:,1)-xdip(nd,1);
-    erre(2,:)=POINTS.yp(:,1)-ydip(nd,1);
-    erre(3,:)=POINTS.zp(:,1)-zdip(nd,1);
-    erremod=vecnorm(erre,2,1);
-    prod=sum(emme(:,nd).*erre,1);
-    b1=(3*erre.*(prod./(erremod.^5))-emme(:,nd)./(erremod.^3))/(4*pi);
-    BFIELD.Bx5(:,1)=BFIELD.Bx5(:,1)+transpose(b1(1,:));
-    BFIELD.By5(:,1)=BFIELD.By5(:,1)+transpose(b1(2,:));
-    BFIELD.Bz5(:,1)=BFIELD.Bz5(:,1)+transpose(b1(3,:));
+  if ideal_dipole==1
+%--------Dipolo ideale---------------------------      
+    BFIELD.Bx5=zeros(POINTS.Npoint,1);
+    BFIELD.By5=zeros(POINTS.Npoint,1);
+    BFIELD.Bz5=zeros(POINTS.Npoint,1);
+    emme_tot=J.*cubo_dimU2(1:Ndipoli_tot,1).*...
+                cubo_dimV2(1:Ndipoli_tot,1).*...
+                cubo_dimW2(1:Ndipoli_tot,1);
+    emme(1,:)=emme_tot.*cos(angle(1:Ndipoli_tot,1)/180*pi);
+    emme(2,:)=emme_tot.*sin(angle(1:Ndipoli_tot,1)/180*pi);
+    emme(3,:)=0;
+    for nd=1:Ndipoli_tot
+      erre(1,:)=POINTS.xp(:,1)-xdip(nd,1);
+      erre(2,:)=POINTS.yp(:,1)-ydip(nd,1);
+      erre(3,:)=POINTS.zp(:,1)-zdip(nd,1);
+      erremod=vecnorm(erre,2,1);
+      prod=sum(emme(:,nd).*erre,1);
+      b1=(3*erre.*(prod./(erremod.^5))-emme(:,nd)./(erremod.^3))/(4*pi);
+      BFIELD.Bx5(:,1)=BFIELD.Bx5(:,1)+transpose(b1(1,:));
+      BFIELD.By5(:,1)=BFIELD.By5(:,1)+transpose(b1(2,:));
+      BFIELD.Bz5(:,1)=BFIELD.Bz5(:,1)+transpose(b1(3,:));
+    end
+    B5 = util.estrai_output(SIMUL_DATA,BFIELD);
+  else
+%--------Dipolo con fattore di forma---------------------------      
+    [BFIELD.Bx5,BFIELD.By5,BFIELD.Bz5] = c_field(POINTS.Npoint,POINTS.xp,POINTS.yp,POINTS.zp,...
+        Ndipoli_tot,xdip,ydip,zdip,angle,cubo_dimU2,cubo_dimV2,cubo_dimW2,J);
+    B5 = util.estrai_output(SIMUL_DATA,BFIELD);
   end
-  B5 = util.estrai_output(SIMUL_DATA,BFIELD);
 else
   B5=zeros(length(SHIMMING_OPT.B5),1);
 end
@@ -1227,8 +1300,91 @@ end
 return
 end
 
+
+function [Bx5,By5,Bz5] = c_field(Npoint,xp,yp,zp,Ndipoli_tot,xdip,ydip,zdip,...
+    angle,cubo_dimU2,cubo_dimV2,cubo_dimW2,J)
+  Hx5=zeros(Npoint,1);
+  Hy5=zeros(Npoint,1);
+  Hz5=zeros(Npoint,1);
+  for nd=1:Ndipoli_tot
+    U2(1)=sin(pi/180.*angle(nd,1));
+    U2(2)=-cos(pi/180.*angle(nd,1));
+    U2(3)=0;
+    [Hx5,Hy5,Hz5]=f_plus2_par(Hx5,Hy5,Hz5,xdip(nd,1),ydip(nd,1),zdip(nd,1),U2,...
+         cubo_dimU2(nd,1),cubo_dimV2(nd,1),cubo_dimW2(nd,1),J,xp,yp,zp);
+  end
+%  Bx5=Mu0*Hx5;
+%  By5=Mu0*Hy5;
+%  Bz5=Mu0*Hz5;
+  Bx5=Hx5;
+  By5=Hy5;
+  Bz5=Hz5;
+return
+end
+
+
+%--------------------------------------------------------------------
+% Dipole Plus parallelo (Hegel-Herbert)
+%--------------------------------------------------------------------
+function [Hx5,Hy5,Hz5]=f_plus2_par(Hx5,Hy5,Hz5,xdip,ydip,zdip,U2,dimU,dimV,dimW,valore_Jr,xp,yp,zp)
+%  Sistema magnete rispetto a master
+  drif(1,1)=xdip;
+  drif(1,2)=ydip;
+  drif(1,3)=zdip;
+  drif(2,1)=xdip;
+  drif(2,2)=ydip;
+  drif(2,3)=zdip+dimW/2;
+  drif(3,1)=xdip+U2(1);
+  drif(3,2)=ydip+U2(2);
+  drif(3,3)=zdip;
+
+%coord. punto di calcolo nel sistema magnete
+  [uP,vP,wP] = util.global_to_local_par(xp,yp,zp,drif);
+
+%Componenti B in sistema locale
+  dd=length(xp);
+  Hu=zeros(dd,1);
+  Hv=zeros(dd,1);
+  Hw=zeros(dd,1);
+  for k=1:2
+    for l=1:2
+      for m=1:2
+        a=sqrt((uP+(-1).^k*dimU/2).^2+(vP+(-1).^l*dimV/2).^2+(wP+(-1).^m.*dimW/2).^2);
+        Hu=Hu+(-1).^(k+l+m).*log(wP+(-1).^m.*dimW/2+a);
+        Hw=Hw+(-1).^(k+l+m).*log(uP+(-1).^k.*dimU/2+a);
+        a1=vP+(-1).^l.*dimV/2;
+        a2=uP+(-1).^k.*dimU/2;
+        b1=abs(uP+(-1).^k.*dimU/2).*(wP+(-1).^m.*dimW/2);
+        b2=abs(vP+(-1).^l.*dimV/2).*a;
+        a3=atan(b1./b2);
+        Hv=Hv-(-1).^(k+l+m).*sign(a1).*sign(a2).*a3;
+%        Hv=Hv-(-1).^(k+l+m).*(a1.*a2)./(abs(a1).*abs(a2)).*a3;
+      end
+    end
+  end
+  coef=valore_Jr./(4*pi);
+%  Mu0=4e-7*pi;
+%  Hu=Hu.*coef/Mu0;
+%  Hv=Hv.*coef/Mu0;
+%  Hw=Hw.*coef/Mu0;
+
+  Hu=Hu.*coef;
+  Hv=Hv.*coef;
+  Hw=Hw.*coef;
+
+  [Hx(:,1),Hy(:,1),Hz(:,1)] = util.vector_local_to_global_par(Hu,Hv,Hw,drif);
+  Hx5(:,1)=Hx5(:,1)+Hx(:,1);
+  Hy5(:,1)=Hy5(:,1)+Hy(:,1);
+  Hz5(:,1)=Hz5(:,1)+Hz(:,1);
+end
+
+
+
+
+
+
 function deviation = deviation_in_sphere3(x_input,MAGNETI_GEO,TEMPERATURE,MAGNETI_STATO,MATERIALI,SIMUL_DATA,...
-                                                  SHIMMING_OPT,SHIMMING_GEO,POINTS,ideal_dipole,Jresidua_magneti,...
+                                                  SHIMMING_OPT,SHIMMING_GEO,POINTS,...
                                                   PM_presence_save,variable_conf)
 
 [dir_mag_shim,PM_presence] = from_input_to_PM(x_input,SHIMMING_OPT,PM_presence_save,variable_conf);
@@ -1242,31 +1398,23 @@ if MAGNETI_GEO.Ndipoli_tot > 0
 %-------------------------------------------------------------------
 %  Assegnazione parametri magnetici per PM di configurazione shimming
 %-------------------------------------------------------------------
-  if ideal_dipole == 1
-    [BFIELD.Bx5,BFIELD.By5,BFIELD.Bz5]=dipoles_sub.ideal_dipole(POINTS,MAGNETI_GEO,Jresidua_magneti);
-%    [BFIELD.Bx5,BFIELD.By5,BFIELD.Bz5] = dipoles_sub.compute_field(POINTS.Npoint,POINTS.xp,POINTS.yp,POINTS.zp,...
-%        MAGNETI_GEO.Ndipoli_tot,MAGNETI_GEO.xdip,MAGNETI_GEO.ydip,MAGNETI_GEO.zdip,MAGNETI_GEO.angle,...
-%        MAGNETI_GEO.cubo_dimU2,MAGNETI_GEO.cubo_dimV2,MAGNETI_GEO.cubo_dimW2,J,SHIMMING_OPT.Mu0);
-    B5 = util.estrai_output(SIMUL_DATA,BFIELD);
-  else    
-    MAGNETI_STATO.Temperature_magneti=ones(MAGNETI_GEO.Ndipoli_tot,1)*TEMPERATURE.Tactual;
-    for n=1:MATERIALI.Nlist
-      mat_number=MATERIALI.Lista(n,1);
-      Jresidua_relativo(mat_number,1)=1.0;   %For the DET simulations the JH curves are not rescaled
-    end
-    [MAGNETI_STATO] = dipoles_sub.assegna_valori_dipoles(MAGNETI_GEO,MATERIALI,MAGNETI_STATO,Jresidua_relativo);
-    recompute=true;
-    first=true;
-% Initialization
-    L=0;
-    U=0;
-    P=0;
-    Tnoto2=0;
-    output_JHmag=true;
-    [~,~,~,~,BFIELD,MAGNETI_STATO] = dipoles_sub.output_dipoles(first,SIMUL_DATA.reaction,SIMUL_DATA.NL,...
-        recompute,MAGNETI_GEO,MAGNETI_STATO,MATERIALI,POINTS,L,U,P,Tnoto2,SHIMMING_OPT.Mu0,output_JHmag);
-    B5 = util.estrai_output(SIMUL_DATA,BFIELD);
+  MAGNETI_STATO.Temperature_magneti=ones(MAGNETI_GEO.Ndipoli_tot,1)*TEMPERATURE.Tactual;
+  for n=1:MATERIALI.Nlist
+    mat_number=MATERIALI.Lista(n,1);
+    Jresidua_relativo(mat_number,1)=1.0;   %For the DET simulations the JH curves are not rescaled
   end
+  [MAGNETI_STATO] = dipoles_sub.assegna_valori_dipoles(MAGNETI_GEO,MATERIALI,MAGNETI_STATO,Jresidua_relativo);
+  recompute=true;
+  first=true;
+% Initialization
+  L=0;
+  U=0;
+  P=0;
+  Tnoto2=0;
+  output_JHmag=true;
+  [~,~,~,~,BFIELD,MAGNETI_STATO] = dipoles_sub.output_dipoles(first,SIMUL_DATA.reaction,SIMUL_DATA.NL,...
+      recompute,MAGNETI_GEO,MAGNETI_STATO,MATERIALI,POINTS,L,U,P,Tnoto2,SHIMMING_OPT.Mu0,output_JHmag);
+  B5 = util.estrai_output(SIMUL_DATA,BFIELD);
 else
   B5=zeros(length(SHIMMING_OPT.B5),1);
 end    
