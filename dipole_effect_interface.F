@@ -18,7 +18,7 @@ C                   PM_AngleVar_step,PM_posX,PM_posY,PM_posZ,
 C                   cubo_dimU2_shim_ref,cubo_dimV2_shim_ref,cubo_dimW2_shim_ref,
 C                   B5,DevOpt,Npoint,xp,yp,zp,Bcomponent,
 C                   Nmax,PM_presence_saved,variable_conf,
-C                   Jresidua_magneti,ideal_dipole
+C                   Jresidua_magneti,MuR,ideal_dipole
 C    Variabili OUTPUT modificate:
 C          deviation
 C
@@ -28,7 +28,7 @@ C                   PM_AngleVar_step,PM_posX,PM_posY,PM_posZ,
 C                   cubo_dimU2_shim_ref,cubo_dimV2_shim_ref,cubo_dimW2_shim_ref,
 C                   B5,DevOpt,Npoint,xp,yp,zp,Bcomponent,
 C                   Nmax,PM_presence_saved,
-C                   variable_conf,Jresidua_magneti,ideal_dipole)
+C                   variable_conf,Jresidua_magneti,MuR,ideal_dipole)
 C======================================================================                                
 C     Gateway routine
       subroutine mexFunction(nlhs, plhs, nrhs, prhs)
@@ -75,6 +75,7 @@ C     Pointers to input/output mxArrays:
       mwPointer PM_presence_saved_ptr
       mwPointer variable_conf_ptr
       mwPointer Jresidua_magneti_ptr
+      mwPointer MuR_ptr
       mwPointer ideal_dipole_ptr
       mwPointer y1_ptr
 
@@ -94,7 +95,8 @@ C     Array information:
       mwPointer mrows19, ncols19   !PM_presence_saved_ptr
       mwPointer mrows20, ncols20   !variable_conf_ptr
       mwPointer mrows21, ncols21   !Jresidua_magneti_ptr
-      mwPointer mrows22, ncols22   !ideal_dipole_ptr
+      mwPointer mrows22, ncols22   !MuR_ptr
+      mwPointer mrows23, ncols23   !ideal_dipole_ptr
       
       mwSize size1
       mwSize size2
@@ -112,8 +114,9 @@ C     Array information:
       mwSize size20
       mwSize size21
       mwSize size22
+      mwSize size23
 
-C     Arguments for computational routine:
+!     Arguments for computational routine:
       INTEGER(4) Nvars
       INTEGER(4) PM_AngleVar_type
       INTEGER(4) DevOpt
@@ -135,8 +138,8 @@ C     Arguments for computational routine:
       REAL(8), allocatable ::  xp(:)
       REAL(8), allocatable ::  yp(:)
       REAL(8), allocatable ::  zp(:)
-      
       REAL(8) Jresidua_magneti
+      REAL(8) MuR
       REAL(8) deviation
       
 C     Validate inputs
@@ -175,6 +178,8 @@ C     Get the size of the input array.
       ncols21=mxGetN(prhs(21))
       mrows22=mxGetM(prhs(22))
       ncols22=mxGetN(prhs(22))
+      mrows23=mxGetM(prhs(23))
+      ncols23=mxGetN(prhs(23))
 
 C     Create Fortran array from the input argument.
 
@@ -199,7 +204,8 @@ C     Create Fortran array from the input argument.
       PM_presence_saved_ptr = mxGetPr(prhs(19))
       variable_conf_ptr = mxGetPr(prhs(20))
       Jresidua_magneti_ptr = mxGetDoubles(prhs(21))
-      ideal_dipole_ptr = mxGetPr(prhs(22))
+      MuR_ptr = mxGetDoubles(prhs(22))
+      ideal_dipole_ptr = mxGetPr(prhs(23))
       
       size1 = mrows1*ncols1
       call mxCopyPtrToInteger4(Nvars_ptr,Nvars,size1)
@@ -220,8 +226,8 @@ C     Create Fortran array from the input argument.
      +     PM_presence_saved,size19)
       size20 = mrows20*ncols20
       call mxCopyPtrToInteger4(variable_conf_ptr,variable_conf,size20)
-      size22 = mrows22*ncols22
-      call mxCopyPtrToInteger4(ideal_dipole_ptr,ideal_dipole,size22)
+      size23 = mrows23*ncols23
+      call mxCopyPtrToInteger4(ideal_dipole_ptr,ideal_dipole,size23)
 !
       size2 = mrows2*ncols2
       allocate(x_input(Nvars))
@@ -256,6 +262,8 @@ C     Create Fortran array from the input argument.
       size21 = mrows21*ncols21
       call mxCopyPtrToReal8(Jresidua_magneti_ptr,
      +    Jresidua_magneti,size21)
+      size22 = mrows22*ncols22
+      call mxCopyPtrToReal8(MuR_ptr,MuR,size22)
 
 C     Create matrix for the return argument.
 
@@ -272,7 +280,7 @@ C     Call the computational subroutine.
      +   cubo_dimW2_shim_ref,
      +   B5,DevOpt,Npoint,xp,yp,zp,Bcomponent,
      +   Nmax,PM_presence_saved,variable_conf,
-     +   Jresidua_magneti,ideal_dipole,
+     +   Jresidua_magneti,MuR,ideal_dipole,
      +   deviation)
       
 C     Load the data into y_ptr, which is the output to MATLAB.
@@ -289,7 +297,7 @@ C     Load the data into y_ptr, which is the output to MATLAB.
      +   cubo_dimW2_shim_ref,
      +   B5,DevOpt,Npoint,xp,yp,zp,Bcomponent,
      +   Nmax,PM_presence_saved,variable_conf,
-     +   Jresidua_magneti,ideal_dipole,
+     +   Jresidua_magneti,MuR,ideal_dipole,
      +   deviation)
       use, intrinsic :: iso_fortran_env
       use, intrinsic :: ieee_arithmetic
@@ -318,6 +326,7 @@ C     Load the data into y_ptr, which is the output to MATLAB.
       REAL(8) yp(Npoint)
       REAL(8) zp(Npoint)
       REAL(8) Jresidua_magneti
+      REAL(8) MuR
       REAL(8) deviation
 !    Interne
       INTEGER(4), allocatable :: PM_presence(:)
@@ -431,7 +440,7 @@ C     Load the data into y_ptr, which is the output to MATLAB.
            CALL f_plus2_par(Npoint,Bx5,By5,Bz5,
      +         xdip(nd),ydip(nd),zdip(nd),U2,
      +         cubo_dimU2(nd),cubo_dimV2(nd),cubo_dimW2(nd),
-     +         Jresidua_magneti,xp,yp,zp)
+     +         Jresidua_magneti,MuR,xp,yp,zp)
          ENDDO
         ENDIF
         IF(Bcomponent==1)THEN
@@ -530,7 +539,7 @@ C     Load the data into y_ptr, which is the output to MATLAB.
       
       SUBROUTINE f_plus2_par(Npoint,Bx5,By5,Bz5,
      +         xdip,ydip,zdip,U2,
-     +         dimU,dimV,dimW,valore_Jr,xp,yp,zp)
+     +         dimU,dimV,dimW,valore_Jr,MuR,xp,yp,zp)
 !--------------------------------------------------------------------
 ! Dipole Plus parallelo (Hegel-Herbert)
 !--------------------------------------------------------------------
@@ -550,6 +559,9 @@ C     Load the data into y_ptr, which is the output to MATLAB.
       real(8) dimV
       real(8) dimW
       real(8) valore_Jr
+      real(8) valore_J
+      real(8) NsN
+      real(8) MuR
       real(8) drif(3,3)
       integer(4) k
       integer(4) l
@@ -632,9 +644,13 @@ C     Load the data into y_ptr, which is the output to MATLAB.
         ENDDO
        ENDDO
       ENDDO
-      Hu=Hu*valore_Jr/(4.D0*PI)
-      Hv=Hv*valore_Jr/(4.D0*PI)
-      Hw=Hw*valore_Jr/(4.D0*PI)
+
+      NsN=(dimU*dimW)/(dimU*dimV+dimV*dimW+dimW*dimU)
+      valore_J=valore_Jr/(1.D0+MuR*NsN)
+
+      Hu=Hu*valore_J/(4.D0*PI)
+      Hv=Hv*valore_J/(4.D0*PI)
+      Hw=Hw*valore_J/(4.D0*PI)
       allocate(Hx(Npoint))
       allocate(Hy(Npoint))
       allocate(Hz(Npoint))
